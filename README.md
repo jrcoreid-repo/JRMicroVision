@@ -1,11 +1,11 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.4.0 • **Status:** Research prototype; v0.4 GPU performance and tracking accuracy pending validation.
+**Version:** 0.4.1 • **Status:** Research prototype; v0.4.1 GPU performance and tracking accuracy pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.4
+## Implemented in v0.4.1
 
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
 - Geometric short-term tracking and anonymous per-clip IDs (not face recognition).
@@ -15,6 +15,7 @@ MicroVision analyzes a local classroom activity video and produces one annotated
 - Input SHA-256 and package-version provenance in benchmarks, plus comparison and preflight scripts.
 - Focus mode: at most four anonymous tracks at once, retaining selected IDs through a grace period. Focused tracks drive overlays and motion metrics.
 - Observable 2D head position and eye-line roll when the landmarks are visible; no emotion, gaze or 3D head pose inference.
+- Fixed display slots remain in place even when all poses disappear; missing observations are N/A with gaps in individual histories, never interpolated.
 - Transparent Inter-font HUD with color-linked ID chips, individual time-series cards and a compact local hardware telemetry strip.
 - GPU load, VRAM, power and temperature via NVML; process RSS and CPU core-equivalents via psutil; estimated measured-loop USD cost when an hourly rate is supplied.
 - Track/frame, per-subject summary and resource telemetry CSV files, plus detailed benchmark JSON.
@@ -56,26 +57,36 @@ Models download from upstream on first use; preflight runs on a blank synthetic 
 
 ### Focus mode (default: four subjects)
 
-By default the largest visible pose boxes with confidence weighting fill four slots. Existing IDs retain their slots through a 1.2 s absence; after that a new visible ID may replace one. To keep the first four selected IDs fixed through the clip, add `--lock-subjects`. Use `--max-subjects 0` to restore all-track mode. This limits analysis/overlay, not the model's total detection compute. The head marker estimates an observed image-plane center; HEAD ROLL is approximate eye-line roll in degrees (blank if eyes are not visible or too small).
+By default the largest visible pose boxes with confidence weighting fill four slots. The four HUD slots retain their IDs through a 1.2 s absence; after that an available new visible ID may replace the missing ID in the same slot. With no replacement, the missing ID stays labeled NO POSE. Unfilled slots show WAITING; all missing values are N/A. The color belongs to the slot; the ID label changes on replacement. To keep the first four selected IDs fixed through the clip, add `--lock-subjects`. Use `--max-subjects 0` to restore all-track mode with four stable display slots. Optionally experiment with `--max-missing-seconds 1.2 --focus-grace-seconds 1.5` for longer geometric retention. Longer retention can increase false associations; it is not person recognition. This limits analysis/overlay, not the model's total detection compute. The head marker estimates an observed image-plane center; HEAD ROLL is approximate eye-line roll in degrees (blank if eyes are not visible or too small).
 
 ```bash
 python main.py --input data/classroom.mp4 --max-subjects 4 --quality balanced --output outputs/focus_001
 python main.py --input data/classroom.mp4 --max-subjects 4 --lock-subjects --output outputs/focus_locked
 ```
 
-### Upgrade an existing RunPod environment to v0.4
+### Upgrade an existing RunPod environment to v0.4.1
 
 ```bash
 cd /workspace/JRMicroVision
 git pull --ff-only
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python main.py --input data/classroom.mp4 --model rtmo --quality balanced --max-subjects 4 --hourly-cost 1.40 --output outputs/trial_004
+python main.py --input data/classroom.mp4 --model rtmo --quality balanced --max-subjects 4 --hourly-cost 1.40 --output outputs/trial_041
 ```
 
 Set the hourly rate to your actual Pod price in USD/hour, or omit it. The displayed loop-cost estimate excludes setup, warm-up, final transcoding, idle time and other billing charges. Local device resource samples are captured approximately twice per wall-clock second (not video second); unavailable metrics display N/A. All-track mode can show more skeletons but the HUD shows at most four individual cards.
 
 ### Quality comparison
+
+Pinned RTMLib 0.0.16 presets: RTMO balanced = RTMO-M; RTMO performance = RTMO-L (640×640 full frame); RTMPose performance = YOLOX-X person detector + RTMPose-X (384×288 individual crops). Wholebody performance = YOLOX-M + RTMW 133-keypoint model (384×288). Test the same authorized clip with each configuration:
+
+```bash
+python main.py --input data/classroom.mp4 --model rtmo --quality performance --max-subjects 4 --hourly-cost 1.40 --output outputs/trial_rtmo_l
+python main.py --input data/classroom.mp4 --model rtmpose --quality performance --max-subjects 4 --hourly-cost 1.40 --output outputs/trial_rtmpose_x
+```
+
+Compare coverage and throughput alongside manual annotation of missed poses and ID switches. The observed slot fraction is an availability metric, not accuracy, and different models can prioritize different IDs. Top-down compute can increase with all detected people, not just four HUD slots. No model can guarantee fully occluded landmarks.
+
 
 ```bash
 python main.py --input data/classroom.mp4 --quality lightweight --max-seconds 30 --output outputs/trial_light
@@ -94,6 +105,7 @@ Balanced RTMO is the default to test many people. Two-stage and whole-body are o
 - `frames.csv`: per-frame inference duration, processing speed and tracking counts.
 - `subjects.csv`: individual anonymous-track summaries.
 - `telemetry.csv`: local hardware and process resource samples.
+- `slots.csv`: every frame and display slot, anonymous track ID and status (observed, missing, unassigned). Benchmark includes per-slot observed fraction when assigned.
 - `benchmark.json`: throughput, real-time factor, inference p50/p95, config and source resolution/FPS.
 
 Keep all outputs private. Do not share student footage or track-level records outside the authorized scope. Stop the GPU Pod after each experiment and check any ongoing volume charges. See [RunPod workflow](docs/RUNPOD.md).
@@ -106,6 +118,7 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 python scripts/make_smoke_video.py
 python main.py --input data/synthetic_smoke.mp4 --smoke --max-seconds 3 --output outputs/smoke_001
+python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --max-seconds 2 --output outputs/smoke_dropout
 ```
 
 Synthetic tracks are explicitly watermarked; never use smoke-test speed as an AI benchmark.
@@ -137,6 +150,7 @@ For research involving children, obtain appropriate permissions, apply data mini
 - v0.2: model comparison, group motion correlation and experimental facial-landmark visibility (this repo). Geometric head orientation remains future work.
 - v0.3: focus selector and observable 2D head geometry (this repo); action labels with dataset validation remain pending.
 - v0.4: refined per-individual HUD and local hardware resource/cost profiling (this repo).
+- v0.4.1: persistent slot layout, explicit missing poses and per-slot coverage (this repo).
 - v0.5: landmark quality and controlled temporal validation.
 - v1.0: demonstration release after empirical validation.
 

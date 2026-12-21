@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+- Stable subject-card slots and slot colors, including when all observations are missing. Explicit WAITING/NO POSE/TRACKING; missing pose values N/A and historical traces have gaps.
+- New IDs replace only expired missing slots; optional lock retains first assigned IDs.
+- Disable pose-motion calculation across missed frames; resume on consecutive observations.
+- Optional geometric retention/grace CLI controls, per-frame slot status CSV and observed-when-assigned coverage.
+- Synthetic four-subject dropout test, 21 local unit tests; no real GPU accuracy validation.
+
 ## 0.4.0
 - Inter typography, glass-style HUD, small colored ID tags, four per-subject movement histories and visible head geometry.
 - Removed group-motion/correlation display and CLI calculation; retained legacy metric utilities.

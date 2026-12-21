@@ -100,7 +100,7 @@ class Tracker:
                 dt=max(1,frame-t.frame)
                 pd=pose_distance(t.detection,d,motion=True)
                 motion=None
-                if pd is not None and dt<=3:
+                if pd is not None and dt==1:
                     raw=pd*fps/dt
                     motion=raw if t.motion is None else (1-self.smooth)*t.motion+self.smooth*raw
                 vel=(center(d.box)-center(t.detection.box))/dt

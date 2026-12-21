@@ -38,7 +38,10 @@ class TestTracker(unittest.TestCase):
         tr=Tracker(max_missing=5)
         tr.update([person(10)],0,30)
         tr.update([],1,30)
-        self.assertEqual(tr.update([person(12)],2,30)[0].id,1)
+        restored=tr.update([person(12)],2,30)[0]
+        self.assertEqual(restored.id,1)
+        self.assertIsNone(restored.motion)
+        self.assertIsNotNone(tr.update([person(13)],3,30)[0].motion)
 
 if __name__=="__main__":
     unittest.main()

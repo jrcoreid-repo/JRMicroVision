@@ -18,18 +18,26 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: bash -n scripts/setup_runpod.sh scripts/setup_cpu.sh
       - run: python scripts/make_smoke_video.py
-      - run: python main.py --input data/synthetic_smoke.mp4 --smoke --max-seconds 2 --no-h264 --output outputs/ci_smoke
+      - run: python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --max-seconds 2 --no-h264 --output outputs/ci_smoke
       - name: Verify MP4 and benchmark
         run: |
           python - <<'PY'
-          import json, cv2
+          import json, csv, cv2
           from pathlib import Path
           root=Path("outputs/ci_smoke")
           meta=json.loads((root/"benchmark.json").read_text())
           assert meta["synthetic_smoke_test"] and meta["frames_processed"]==60
           assert len(meta["source_sha256"])==64
-          assert all((root/name).is_file() for name in ["tracks.csv","frames.csv","subjects.csv","telemetry.csv"])
+          assert all((root/name).is_file() for name in ["tracks.csv","frames.csv","subjects.csv","telemetry.csv","slots.csv"])
           assert meta["hardware"]["sample_count"] >= 1
+          assert meta["synthetic_dropouts"]
+          with (root/"slots.csv").open() as f:
+              rows=list(csv.DictReader(f))
+          assert len(rows)==240
+          for i in range(60):
+              assert [r["track_id"] for r in rows if int(r["frame"])==i]==["1","2","3","4"]
+          assert [r["status"] for r in rows if int(r["frame"])==20]==["observed","missing","observed","observed"]
+          assert all(r["status"]=="missing" for r in rows if int(r["frame"])==40)
           cap=cv2.VideoCapture(str(root/meta["video"]))
           ok,frame=cap.read()
           cap.release()

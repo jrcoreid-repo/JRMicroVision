@@ -2,10 +2,11 @@
 from .tracker import area
 
 class FocusSelector:
-    """Keep selected IDs through brief occlusions; prefer large visible bodies.
+    """Fixed display slots; missing observations never change slot positions.
 
-    Limits rendered/analyzed tracks, not the detector's total inference set.
-    No face recognition is used. Lock mode never replaces a selected ID.
+    Selected IDs can be replaced after grace only if a new candidate exists.
+    Lock mode never replaces a selected ID. All-track mode still reserves four
+    stable HUD slots but passes every detected track to the analysis.
     """
     def __init__(self, limit=4, grace_frames=36, lock=False):
         if limit<0 or grace_frames<0:
@@ -14,19 +15,28 @@ class FocusSelector:
         self.grace=grace_frames
         self.lock=lock
         self.selected={}
+        self.slots=[None]*(limit or 4)
 
     def update(self, tracks, frame):
-        if self.limit==0:
-            return list(tracks)
         visible={t.id:t for t in tracks}
-        for id_ in list(self.selected):
+        for id_ in self.selected:
             if id_ in visible:
                 self.selected[id_]=frame
-            elif not self.lock and frame-self.selected[id_]>self.grace:
-                del self.selected[id_]
+        # Fill initially empty slots before replacing a truly missing ID.
+        available=[i for i,id_ in enumerate(self.slots) if id_ is None]
+        if not self.lock:
+            available.extend(i for i,id_ in enumerate(self.slots)
+                if id_ is not None and id_ not in visible
+                and frame-self.selected[id_]>self.grace)
         candidates=[t for t in tracks if t.id not in self.selected]
-        # Image bbox area is a ranking proxy, not measured physical distance.
         candidates.sort(key=lambda t:(-area(t.detection.box)*t.detection.confidence,t.id))
-        for t in candidates[:max(0,self.limit-len(self.selected))]:
+        picked=sorted(candidates[:len(available)],key=lambda t:t.id)
+        for i,t in zip(available,picked):
+            previous=self.slots[i]
+            if previous is not None:
+                del self.selected[previous]
+            self.slots[i]=t.id
             self.selected[t.id]=frame
+        if self.limit==0:
+            return sorted(tracks,key=lambda t:t.id)
         return sorted((visible[id_] for id_ in self.selected if id_ in visible),key=lambda t:t.id)
