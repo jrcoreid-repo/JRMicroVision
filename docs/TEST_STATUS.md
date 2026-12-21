@@ -1,11 +1,11 @@
-# Validation status — v0.3.0
+# Validation status — v0.4.0
 
 Local validation:
-- Python sources compile.
-- Sixteen tracker/motion/correlation/focus/head unit tests pass.
-- Setup scripts pass Bash syntax checks.
-- RTMLib 0.0.16 Body/Wholebody interfaces inspected.
-- Synthetic 1280 × 720, 30 FPS, 60-frame MP4 produced; CSV and benchmark JSON verified.
-- No real GPU test run by the changes author in v0.3.0. User-reported v0.2.0 RunPod RTMO-M inference achieved 93.82 FPS offline on a 1280x720, 30 FPS, 363-frame clip; v0.3.0 focused tracking and head geometry remain unverified on real footage. Earlier real inference was not completed. Platform-specific ONNX Runtime telemetry opt-out is implemented but not independently network-audited.
+- Python sources compile; 18 unit tests pass.
+- Synthetic 1280 × 720, 30 FPS, 60-frame MP4 produced; individual summaries, telemetry and benchmark outputs verified.
+- Inter typography and layout visually checked with synthetic subjects.
+- Local CPU/RSS samples populated; GPU unavailable in local smoke environment, correctly N/A.
+- User-reported v0.2.0 RunPod RTMO-M inference achieved 93.82 FPS offline on a 1280×720, 30 FPS, 363-frame clip. This is not a measurement of v0.4 or of live camera latency.
+- v0.4 actual GPU telemetry, overlay throughput and real-footage pose/track quality remain unverified by the author.
 
-Synthetic tests are not AI benchmark evidence. First RunPod preflight with synthetic pixels, then authorized classroom-video experiment, remain pending.
+Synthetic tests are not AI benchmark evidence. ONNX Runtime platform-specific telemetry opt-out remains implemented, not independently network-audited. Run authorized RunPod video experiments separately.

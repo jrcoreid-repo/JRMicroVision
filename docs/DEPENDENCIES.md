@@ -5,4 +5,7 @@
 - ONNX Runtime: https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html — GPU compatibility guidance.
 - OpenCV, NumPy, SciPy, tqdm: see each upstream package for license and redistribution terms.
 
+- Pillow (text and RGBA compositing), psutil (local process metrics), nvidia-ml-py (local NVML device telemetry).
+- Inter typeface: https://rsms.me/inter/ — bundled character-subset fonts under SIL Open Font License 1.1; see `assets/fonts/OFL.txt`.
+
 The default backend was chosen to avoid direct dependency on Ultralytics code and the distinct AGPL/Enterprise licensing decision associated with it. No project license is assigned in the ZIP; the repository owner should select a release license only after reviewing dependencies and applicable rights.

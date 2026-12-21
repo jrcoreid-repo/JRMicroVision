@@ -8,7 +8,6 @@ import math
 import shutil
 import subprocess
 import time
-from collections import deque
 from pathlib import Path
 import numpy as np
 from . import __version__
@@ -29,6 +28,7 @@ def args_parser():
     p.add_argument("--lock-subjects",action=argparse.BooleanOptionalAction,default=None,help="Never replace focused IDs after they disappear")
     p.add_argument("--show-head",action=argparse.BooleanOptionalAction,default=None,help="Display observable head position and 2D eye-line roll")
     p.add_argument("--show-face-landmarks", action=argparse.BooleanOptionalAction, default=None, help="Draw visible facial points only with wholebody; never identifies faces")
+    p.add_argument("--hourly-cost",type=float,default=None,help="Optional USD/hour estimate for the measured processing loop (not actual billed cost)")
     p.add_argument("--no-h264",action="store_true",help="Skip optional final H.264 conversion")
     p.add_argument("--smoke",action="store_true",help="Test rendering and CSV using synthetic keypoints, not AI predictions")
     return p
@@ -52,7 +52,8 @@ def main():
     args=args_parser().parse_args()
     import cv2
     from .tracker import Tracker
-    from .metrics import MotionCorrelation
+    from .individual import IndividualHistory
+    from .telemetry import ResourceSampler,FIELDS as TELEMETRY_FIELDS
     from .focus import FocusSelector
     from .head import head_observation
     from .overlay import draw_hud
@@ -73,6 +74,8 @@ def main():
         cfg["show_face_landmarks"]=args.show_face_landmarks
     if cfg["model"]!="wholebody":
         cfg["show_face_landmarks"]=False
+    if args.hourly_cost is not None and (not math.isfinite(args.hourly_cost) or args.hourly_cost<0):
+        raise SystemExit("--hourly-cost must be a finite non-negative amount")
     if args.max_seconds is not None and args.max_seconds<=0:
         raise SystemExit("--max-seconds must be positive")
     source=Path(args.input).expanduser().resolve()
@@ -109,8 +112,7 @@ def main():
         print("SMOKE TEST ONLY: synthetic keypoints")
     tracker=Tracker(max_missing=max(1,round(fps*cfg["max_missing_seconds"])))
     focus=FocusSelector(cfg["max_subjects"],round(fps*cfg["focus_grace_seconds"]),cfg["lock_subjects"])
-    history=deque(maxlen=max(2,round(fps*cfg["history_seconds"])))
-    correlation=MotionCorrelation(fps,seconds=3.0,min_seconds=.75,compute_stride=max(1,round(fps/5)))
+    individual=IndividualHistory(max(2,round(fps*cfg["history_seconds"])))
     # OpenCV may use odd canvas dimensions incorrectly; pad 1px, no scaling.
     ow,oh=w+(w%2),h+(h%2)
     out.mkdir(parents=True,exist_ok=False)
@@ -123,10 +125,10 @@ def main():
     idx=0
     loop_times=[]
     inference_times=[]
-    motion_values=[]
     focus_counts=[]
     detected_counts=[]
     observed_ids=set()
+    sampler=ResourceSampler(interval=.5,gpu=cfg["device"]=="cuda" and not args.smoke).start()
     last_tick=time.perf_counter()
     wall_start=last_tick
     try:
@@ -134,7 +136,7 @@ def main():
             tc=csv.writer(tf)
             fc=csv.writer(ff)
             tc.writerow(["frame","video_seconds","track_id","keypoint_mean_confidence","visible_body_keypoints","relative_pose_motion_per_s","visible_face_landmarks","head_x_px","head_y_px","head_roll_deg"])
-            fc.writerow(["frame","video_seconds","active_tracks","detected_tracks_total","group_pose_motion_per_s","inference_ms","previous_processing_fps","motion_correlation","correlation_pairs"])
+            fc.writerow(["frame","video_seconds","active_tracks","detected_tracks_total","inference_ms","previous_processing_fps"])
             while ok and (limit is None or idx<limit):
                 timestamp=idx/fps
                 t0=time.perf_counter()
@@ -144,15 +146,12 @@ def main():
                 active=focus.update(all_tracks,idx)
                 observed_ids.update(t.id for t in active)
                 heads={t.id:head_observation(t,cfg["keypoint_threshold"]) for t in active} if cfg["show_head"] else {}
-                motions=[t.motion for t in active if t.motion is not None and math.isfinite(t.motion)]
-                group=float(np.median(motions)) if motions else None
-                history.append(group)
-                corr,pairs=correlation.update(idx,active)
+                individual.update(idx,active,heads,cfg["keypoint_threshold"])
                 process_fps=float(1/np.mean(loop_times[-30:])) if loop_times else 0.0
-                rendered=draw_hud(frame,active,history,timestamp,fps,process_fps,infer_ms,
-                                  "SMOKE" if args.smoke else cfg["model"],cfg["keypoint_threshold"],cfg["show_face_landmarks"],corr,pairs,heads,len(all_tracks),cfg["max_subjects"])
-                if args.smoke:
-                    cv2.putText(rendered,"SYNTHETIC TEST - NOT AI",(20,max(85,h-30)),cv2.FONT_HERSHEY_SIMPLEX,.7,(20,20,250),2)
+                loop_cost=(time.perf_counter()-wall_start)*args.hourly_cost/3600 if args.hourly_cost is not None else None
+                rendered=draw_hud(frame,active,individual,timestamp,fps,process_fps,infer_ms,
+                                  "SMOKE" if args.smoke else cfg["model"],cfg["keypoint_threshold"],
+                                  cfg["show_face_landmarks"],heads,len(all_tracks),cfg["max_subjects"],sampler.latest(),loop_cost)
                 if ow!=w or oh!=h:
                     rendered=cv2.copyMakeBorder(rendered,0,oh-h,0,ow-w,cv2.BORDER_CONSTANT,value=(0,0,0))
                 writer.write(rendered)
@@ -166,10 +165,8 @@ def main():
                                  "" if head is None else f"{head['x']:.2f}",
                                  "" if head is None else f"{head['y']:.2f}",
                                  "" if head is None or head["roll"] is None else f"{head['roll']:.2f}"])
-                fc.writerow([idx,f"{timestamp:.4f}",len(active),len(all_tracks),"" if group is None else f"{group:.5f}",
-                             f"{infer_ms:.3f}",f"{process_fps:.2f}","" if corr is None else f"{corr:.5f}",pairs])
+                fc.writerow([idx,f"{timestamp:.4f}",len(active),len(all_tracks),f"{infer_ms:.3f}",f"{process_fps:.2f}"])
                 inference_times.append(infer_ms)
-                motion_values.append(group)
                 focus_counts.append(len(active))
                 detected_counts.append(len(all_tracks))
                 idx+=1
@@ -186,9 +183,18 @@ def main():
     finally:
         cap.release()
         writer.release()
-    wall=max(time.perf_counter()-wall_start,1e-9)
+        wall=max(time.perf_counter()-wall_start,1e-9)
+        sampler.close()
     if idx==0:
         raise SystemExit("No frames processed")
+    with (out/"telemetry.csv").open("w",newline="") as handle:
+        writer_csv=csv.DictWriter(handle,fieldnames=TELEMETRY_FIELDS)
+        writer_csv.writeheader()
+        writer_csv.writerows(sampler.samples)
+    with (out/"subjects.csv").open("w",newline="") as handle:
+        writer_csv=csv.DictWriter(handle,fieldnames=["track_id","observed_frames","median_relative_pose_motion_per_s","median_visible_body_keypoints","median_visible_keypoint_confidence","median_2d_head_roll_deg","head_roll_available_frames"])
+        writer_csv.writeheader()
+        writer_csv.writerows(individual.rows())
     # No source audio copied; this intentionally limits personal data in outputs.
     final_video=out/"annotated.mp4"
     if not args.no_h264 and shutil.which("ffmpeg"):
@@ -204,7 +210,7 @@ def main():
         final_video=intermediate
     perf=idx/wall
     packages={}
-    for pkg in ("rtmlib","onnxruntime","onnxruntime-gpu","numpy","scipy","opencv-contrib-python-headless"):
+    for pkg in ("rtmlib","onnxruntime","onnxruntime-gpu","numpy","scipy","opencv-contrib-python-headless","Pillow","psutil","nvidia-ml-py"):
         try: packages[pkg]=version(pkg)
         except PackageNotFoundError: pass
     summary={"version":__version__,"synthetic_smoke_test":args.smoke,"source_file":source.name,
@@ -219,7 +225,8 @@ def main():
              "max_simultaneous_tracks":max(focus_counts,default=0),
              "max_detected_tracks":max(detected_counts,default=0),
              "model_session_providers":engine.providers if engine else [],
-             "config":cfg,"video":final_video.name,
+             "config":cfg,"video":final_video.name,"hardware":sampler.summary(),
+             "hourly_cost_usd":args.hourly_cost,"estimated_loop_cost_usd":wall*args.hourly_cost/3600 if args.hourly_cost is not None else None,
              "timing_scope":"First-frame model warmup and final H.264 conversion excluded; loop includes frame read, inference, tracking, overlay, CSV and MP4 write. Offline throughput is not live camera latency."}
     (out/"benchmark.json").write_text(json.dumps(summary,indent=2)+"\n")
     print(json.dumps(summary,indent=2))

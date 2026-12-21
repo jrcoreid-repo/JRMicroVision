@@ -28,7 +28,8 @@ jobs:
           meta=json.loads((root/"benchmark.json").read_text())
           assert meta["synthetic_smoke_test"] and meta["frames_processed"]==60
           assert len(meta["source_sha256"])==64
-          assert (root/"tracks.csv").is_file() and (root/"frames.csv").is_file()
+          assert all((root/name).is_file() for name in ["tracks.csv","frames.csv","subjects.csv","telemetry.csv"])
+          assert meta["hardware"]["sample_count"] >= 1
           cap=cv2.VideoCapture(str(root/meta["video"]))
           ok,frame=cap.read()
           cap.release()

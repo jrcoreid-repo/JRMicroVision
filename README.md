@@ -1,23 +1,24 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.3.0 • **Status:** Research prototype; GPU video benchmark not yet validated.
+**Version:** 0.4.0 • **Status:** Research prototype; v0.4 GPU performance and tracking accuracy pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.3
+## Implemented in v0.4
 
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
 - Geometric short-term tracking and anonymous per-clip IDs (not face recognition).
 - 17-keypoint COCO-style body skeleton and confidence-filtered landmarks.
 - Selectable RTMO one-stage, RTMPose two-stage body, and RTMW whole-body pipelines via RTMLib. Whole-body provides 133 keypoints; the prototype draws the 17 body points and optional visible facial points only.
-- Rolling group movement correlation (median aligned Pearson r over 3 seconds, refreshed approximately 5 times/s; no emotion or attention inference).
+- Individual relative pose-motion history, head geometry and per-track summary; no group scoring or emotional inference.
 - Input SHA-256 and package-version provenance in benchmarks, plus comparison and preflight scripts.
 - Focus mode: at most four anonymous tracks at once, retaining selected IDs through a grace period. Focused tracks drive overlays and motion metrics.
 - Observable 2D head position and eye-line roll when the landmarks are visible; no emotion, gaze or 3D head pose inference.
-- Transparent overlay with current person count, inference time, measured processing FPS and group pose-motion history.
-- Track/frame CSV files and detailed benchmark JSON.
-- Original source video FPS; audio omitted. ID label M = relative pose motion/s; optional whole-body F = visible face landmarks.
+- Transparent Inter-font HUD with color-linked ID chips, individual time-series cards and a compact local hardware telemetry strip.
+- GPU load, VRAM, power and temperature via NVML; process RSS and CPU core-equivalents via psutil; estimated measured-loop USD cost when an hourly rate is supplied.
+- Track/frame, per-subject summary and resource telemetry CSV files, plus detailed benchmark JSON.
+- Original source video FPS; audio omitted. Per-subject cards show relative pose motion/s and optional visible facial-landmark count.
 - 30–60 second test limit, CPU smoke and tracker tests.
 
 ## Repository upload
@@ -55,12 +56,24 @@ Models download from upstream on first use; preflight runs on a blank synthetic 
 
 ### Focus mode (default: four subjects)
 
-By default the largest visible pose boxes with confidence weighting fill four slots. Existing IDs retain their slots through a 1.2 s absence; after that a new visible ID may replace one. To keep the first four selected IDs fixed through the clip, add `--lock-subjects`. Use `--max-subjects 0` to restore all-track mode. This limits analysis/overlay, not the model's total detection compute. The head marker estimates an observed image-plane center; H is approximate eye-line roll in degrees (blank if eyes are not visible or too small).
+By default the largest visible pose boxes with confidence weighting fill four slots. Existing IDs retain their slots through a 1.2 s absence; after that a new visible ID may replace one. To keep the first four selected IDs fixed through the clip, add `--lock-subjects`. Use `--max-subjects 0` to restore all-track mode. This limits analysis/overlay, not the model's total detection compute. The head marker estimates an observed image-plane center; HEAD ROLL is approximate eye-line roll in degrees (blank if eyes are not visible or too small).
 
 ```bash
 python main.py --input data/classroom.mp4 --max-subjects 4 --quality balanced --output outputs/focus_001
 python main.py --input data/classroom.mp4 --max-subjects 4 --lock-subjects --output outputs/focus_locked
 ```
+
+### Upgrade an existing RunPod environment to v0.4
+
+```bash
+cd /workspace/JRMicroVision
+git pull --ff-only
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python main.py --input data/classroom.mp4 --model rtmo --quality balanced --max-subjects 4 --hourly-cost 1.40 --output outputs/trial_004
+```
+
+Set the hourly rate to your actual Pod price in USD/hour, or omit it. The displayed loop-cost estimate excludes setup, warm-up, final transcoding, idle time and other billing charges. Local device resource samples are captured approximately twice per wall-clock second (not video second); unavailable metrics display N/A. All-track mode can show more skeletons but the HUD shows at most four individual cards.
 
 ### Quality comparison
 
@@ -78,7 +91,9 @@ Balanced RTMO is the default to test many people. Two-stage and whole-body are o
 
 - `annotated.mp4`: H.264 video if FFmpeg/libx264 is available; otherwise `annotated_mp4v.mp4`.
 - `tracks.csv`: anonymous track key, timestamp, visible keypoint count, motion estimate.
-- `frames.csv`: aggregate values, per-frame inference duration and processing speed.
+- `frames.csv`: per-frame inference duration, processing speed and tracking counts.
+- `subjects.csv`: individual anonymous-track summaries.
+- `telemetry.csv`: local hardware and process resource samples.
 - `benchmark.json`: throughput, real-time factor, inference p50/p95, config and source resolution/FPS.
 
 Keep all outputs private. Do not share student footage or track-level records outside the authorized scope. Stop the GPU Pod after each experiment and check any ongoing volume charges. See [RunPod workflow](docs/RUNPOD.md).
@@ -103,14 +118,16 @@ flowchart LR
     B --> C[Confidence filtering]
     C --> D[Geometric tracker]
     D --> E[Temporal pose-motion analysis]
-    E --> F[Transparent OpenCV HUD]
+    E --> F[Individual Inter HUD]
     F --> G[Annotated MP4]
     E --> H[CSV and performance JSON]
+    I[Local resource sampler] --> F
+    I --> H
 ```
 
 ## Scientific scope / limitations
 
-IDs are assigned geometrically and reset for each invocation. Occlusion and crossing can cause ID switches and missed tracks. Relative motion is the clipped mean displacement of visible, torso-centered, scale-normalized body landmarks per second, not a calibrated physical velocity; it is sensitive to projection, detector jitter and visibility. Group motion is the median of available individual values. CORR is an exploratory Pearson correlation of aligned relative pose-motion magnitude traces, not a synchronization classifier, emotion score or validated attention metric; insufficient or constant observations remain N/A. No claim is made that motion, pose, gaze, or expression reveals emotions, learning outcomes, mental health, or attention. Real micro-expression studies need appropriate close-up imaging, temporal sampling, and validated annotation. This 30 FPS baseline is not a validated micro-expression detector.
+IDs are assigned geometrically and reset for each invocation. Occlusion and crossing can cause ID switches and missed tracks. Relative motion is the clipped mean displacement of visible, torso-centered, scale-normalized body landmarks per second, not a calibrated physical velocity; it is sensitive to projection, detector jitter and visibility. Each temporal card uses the same instantaneous plot scale for comparable relative pose-motion traces; missing observations leave gaps. Historical group correlation utilities are retained for earlier experiments, but the v0.4 pipeline no longer calculates or displays group scores. No claim is made that motion, pose, gaze, or expression reveals emotions, learning outcomes, mental health, or attention. Real micro-expression studies need appropriate close-up imaging, temporal sampling, and validated annotation. This 30 FPS baseline is not a validated micro-expression detector.
 
 For research involving children, obtain appropriate permissions, apply data minimization and restrict retention/access. No face identification, persistent person identifiers or decisions about students are included. See [Data handling](docs/DATA_HANDLING.md) and [Benchmark protocol](docs/BENCHMARK.md).
 
@@ -119,8 +136,8 @@ For research involving children, obtain appropriate permissions, apply data mini
 - v0.1: baseline (this repo).
 - v0.2: model comparison, group motion correlation and experimental facial-landmark visibility (this repo). Geometric head orientation remains future work.
 - v0.3: focus selector and observable 2D head geometry (this repo); action labels with dataset validation remain pending.
-- v0.4: time-aligned movement similarity and synchronization evaluation.
-- v0.5: refined HUD, export and GPU acceleration profiling.
+- v0.4: refined per-individual HUD and local hardware resource/cost profiling (this repo).
+- v0.5: landmark quality and controlled temporal validation.
 - v1.0: demonstration release after empirical validation.
 
 See [upstream dependencies](docs/DEPENDENCIES.md). No upstream weights are bundled; project license and release terms are to be decided by JR-CORE.

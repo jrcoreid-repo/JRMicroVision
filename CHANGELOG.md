@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+- Inter typography, glass-style HUD, small colored ID tags, four per-subject movement histories and visible head geometry.
+- Removed group-motion/correlation display and CLI calculation; retained legacy metric utilities.
+- Local GPU/VRAM/power/thermal telemetry, process RAM/CPU, and optional measured-loop cost estimate.
+- Export individual summaries and resource samples.
+- Synthetic pipeline and 18 unit tests passed locally; real GPU measurement and overlay speed pending RunPod validation.
+
 ## 0.3.0
 - Default focus limited to four simultaneously tracked subjects, prioritized by visible pose bounding-box area and confidence. Retain selected IDs through brief occlusions, optionally lock IDs for the whole clip.
 - Focus-only rendering, track CSV and group metrics; detected totals retained separately.
