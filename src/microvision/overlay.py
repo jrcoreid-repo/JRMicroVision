@@ -26,7 +26,7 @@ def text(im,s,xy,scale,color=WHITE,th=1):
 def visible(p,s,i,th):
     return i<len(p) and s[i]>=th and np.isfinite(p[i]).all()
 
-def draw_track(im,t,th,scale,show_face=False):
+def draw_track(im,t,th,scale,show_face=False,head=None):
     h,w=im.shape[:2]
     d=t.detection
     p,s=d.points,d.scores
@@ -53,6 +53,11 @@ def draw_track(im,t,th,scale,show_face=False):
     label=f"ID {t.id:03d}"
     if t.motion is not None:
         label+=f"  M {t.motion:.2f}"
+    if head is not None:
+        xy=(round(head["x"]),round(head["y"]))
+        cv2.drawMarker(im,xy,col,cv2.MARKER_DIAMOND,max(8,round(13*scale)),1,cv2.LINE_AA)
+        if head["roll"] is not None:
+            label+=f"  H{head['roll']:+.0f}d"
     if show_face and len(p)>=91:
         label+=f"  F{int(np.sum(s[23:91]>=th))}"
     fs=.38*scale
@@ -63,19 +68,21 @@ def draw_track(im,t,th,scale,show_face=False):
     cv2.line(im,(tag_x,tag_y),(tag_x,tag_y+thx+10),col,thick)
     text(im,label,(tag_x+6,tag_y+thx+4),fs,col,thick)
 
-def draw_hud(frame, tracks, history, timestamp, fps_src, processing_fps, infer_ms, model, threshold, show_face=False, correlation=None, pairs=0):
+def draw_hud(frame, tracks, history, timestamp, fps_src, processing_fps, infer_ms, model, threshold, show_face=False, correlation=None, pairs=0, heads=None, detected_total=None, focus_limit=0):
     im=frame.copy()
     h,w=im.shape[:2]
     sc=max(.65,min(1.5,w/1280))
     for t in tracks:
-        draw_track(im,t,threshold,sc,show_face)
+        draw_track(im,t,threshold,sc,show_face,(heads or {}).get(t.id))
     pad=max(8,round(12*sc))
     bar_h=round(70*sc)
     alpha_panel(im,0,0,w,bar_h,.80)
     cv2.line(im,(0,bar_h),(w,bar_h),COLORS[0],1)
     text(im,"JR-CORE / MICROVISION",(pad,round(23*sc)),.64*sc,WHITE, max(1,round(sc*1.6)))
-    text(im,f"v0.2  |  {model.upper()}  |  OBSERVATION ONLY",(pad,round(45*sc)),.36*sc,DIM)
-    right=f"TRACKS {len(tracks):02d}   |   {processing_fps:.1f} FPS   |   {infer_ms:.0f} ms infer"
+    text(im,f"v0.3  |  {model.upper()}  |  OBSERVATION ONLY",(pad,round(45*sc)),.36*sc,DIM)
+    detected_total=len(tracks) if detected_total is None else detected_total
+    count=f"FOCUS {len(tracks):02d}/{focus_limit}" if focus_limit else f"FOCUS {len(tracks):02d}"
+    right=f"{count}   |   ALL {detected_total:02d}   |   {processing_fps:.1f} FPS   |   {infer_ms:.0f} ms infer"
     fs=.44*sc
     tw=cv2.getTextSize(right,FONT,fs,1)[0][0]
     text(im,right,(max(pad,w-tw-pad),round(25*sc)),fs,COLORS[0])

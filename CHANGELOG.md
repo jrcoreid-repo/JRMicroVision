@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+- Default focus limited to four simultaneously tracked subjects, prioritized by visible pose bounding-box area and confidence. Retain selected IDs through brief occlusions, optionally lock IDs for the whole clip.
+- Focus-only rendering, track CSV and group metrics; detected totals retained separately.
+- Observable head point and approximate two-dimensional eye-line roll for visible eye landmarks. No yaw/pitch, gaze, emotion classification or identity matching.
+- CLI overrides for focus limit, locking and head indicator.
+
 ## 0.2.0
 - Restored Git ignore rules, data/output placeholders and synthetic CI.
 - Added RTMPose body mode and clarified RTMW whole-body backend.

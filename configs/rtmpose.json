@@ -5,5 +5,9 @@
   "keypoint_threshold": 0.35,
   "max_missing_seconds": 0.8,
   "history_seconds": 8,
-  "show_face_landmarks": false
+  "show_face_landmarks": false,
+  "max_subjects": 4,
+  "focus_grace_seconds": 1.2,
+  "lock_subjects": false,
+  "show_head": true
 }

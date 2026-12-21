@@ -1,11 +1,11 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.2.0 • **Status:** Research prototype; GPU video benchmark not yet validated.
+**Version:** 0.3.0 • **Status:** Research prototype; GPU video benchmark not yet validated.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.2
+## Implemented in v0.3
 
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
 - Geometric short-term tracking and anonymous per-clip IDs (not face recognition).
@@ -13,6 +13,8 @@ MicroVision analyzes a local classroom activity video and produces one annotated
 - Selectable RTMO one-stage, RTMPose two-stage body, and RTMW whole-body pipelines via RTMLib. Whole-body provides 133 keypoints; the prototype draws the 17 body points and optional visible facial points only.
 - Rolling group movement correlation (median aligned Pearson r over 3 seconds, refreshed approximately 5 times/s; no emotion or attention inference).
 - Input SHA-256 and package-version provenance in benchmarks, plus comparison and preflight scripts.
+- Focus mode: at most four anonymous tracks at once, retaining selected IDs through a grace period. Focused tracks drive overlays and motion metrics.
+- Observable 2D head position and eye-line roll when the landmarks are visible; no emotion, gaze or 3D head pose inference.
 - Transparent overlay with current person count, inference time, measured processing FPS and group pose-motion history.
 - Track/frame CSV files and detailed benchmark JSON.
 - Original source video FPS; audio omitted. ID label M = relative pose motion/s; optional whole-body F = visible face landmarks.
@@ -50,6 +52,15 @@ python main.py --input data/classroom.mp4 --max-seconds 30 --output outputs/tria
 ```
 
 Models download from upstream on first use; preflight runs on a blank synthetic frame, never classroom data. ONNX Runtime platform telemetry is explicitly disabled before session creation; this does not guarantee all dependencies or the cloud platform are network-isolated. Keep footage off the Pod until the environment and data transfer permissions are reviewed. This can take time and requires Internet connectivity. Review upstream model provenance and usage rights before downloading/deploying. Inspect console output (model CUDA providers) and monitor GPU usage with `nvidia-smi`. A provider listing alone is not full proof of GPU utilization.
+
+### Focus mode (default: four subjects)
+
+By default the largest visible pose boxes with confidence weighting fill four slots. Existing IDs retain their slots through a 1.2 s absence; after that a new visible ID may replace one. To keep the first four selected IDs fixed through the clip, add `--lock-subjects`. Use `--max-subjects 0` to restore all-track mode. This limits analysis/overlay, not the model's total detection compute. The head marker estimates an observed image-plane center; H is approximate eye-line roll in degrees (blank if eyes are not visible or too small).
+
+```bash
+python main.py --input data/classroom.mp4 --max-subjects 4 --quality balanced --output outputs/focus_001
+python main.py --input data/classroom.mp4 --max-subjects 4 --lock-subjects --output outputs/focus_locked
+```
 
 ### Quality comparison
 
@@ -107,7 +118,7 @@ For research involving children, obtain appropriate permissions, apply data mini
 
 - v0.1: baseline (this repo).
 - v0.2: model comparison, group motion correlation and experimental facial-landmark visibility (this repo). Geometric head orientation remains future work.
-- v0.3: observable action/gesture labels with dataset validation.
+- v0.3: focus selector and observable 2D head geometry (this repo); action labels with dataset validation remain pending.
 - v0.4: time-aligned movement similarity and synchronization evaluation.
 - v0.5: refined HUD, export and GPU acceleration profiling.
 - v1.0: demonstration release after empirical validation.

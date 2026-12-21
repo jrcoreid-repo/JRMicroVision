@@ -8,6 +8,8 @@ Use the same authorized clip for all model comparisons. Record source resolution
 - Real-time factor = processing throughput / source FPS; ≥1 is the throughput target for offline evaluation, not validation of live acquisition latency.
 - Inference median and p95 measure elapsed backend call time; not pure kernel timing.
 - Warm-up first inference and final MP4 transcode excluded. The annotation FPS label uses a reciprocal of the trailing mean of the previous frame intervals. A displayed 0 precedes a valid sample.
+- Focus selection is a visual prioritization by estimated visible body box area and confidence; at most four active subjects by default. `max_simultaneous_tracks` is now focused concurrency and `max_detected_tracks` is all detected/tracked concurrency. `unique_focused_ids` is the total selected ID count in the clip, not a person count.
+- Head roll is an approximate image-plane eye-line angle; if eyes are occluded or separation is under 8 px, it is unavailable. It is not calibrated 3D head rotation or attention.
 - Unique IDs assigned are tracker sessions, **not unique students**. Max tracks is concurrent detected track count, not verified attendance.
 - Verify temporal ID continuity manually on occlusions/crossings. For a labeled sequence, record ID switches, fragmentation, misses, false positives and keypoint quality. Do not report precision/recall without labeled data.
 - Sparse or missing motion data remain blank/NA, not zero. Relative pose motion is a geometric proxy; calibration and robustness studies are pending.
