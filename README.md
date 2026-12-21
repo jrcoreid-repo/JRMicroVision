@@ -1,11 +1,11 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.11.0 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
+**Version:** 0.12.0 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.11
+## Implemented in v0.12
 
 - Optional person-first pipeline: track detector boxes for the full frame, lock up to four initially largest confirmed boxes, then estimate pose and face only for selected visible boxes.
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
@@ -99,6 +99,12 @@ A current person box keeps its ID visible even if pose estimation fails; face se
 For diagnosis, add `--show-person-candidates --person-conf 0.40 --focus-init-seconds 1.5`. Unselected detections appear in gray with track ID (or unmatched), confidence and image-area percentage; selected IDs show confidence on their tag. `persons.csv` records post-detector boxes, confidence, area, association and selection, not ground truth. If a foreground person has a gray box, investigate ranking/association; if there is no box, investigate detector recall, occlusion or upstream NMS. Lowering the confidence threshold may help raw detections but can admit false positives and cannot recover boxes already suppressed by embedded NMS. The initial observation window delays pose/face processing; it is not a change to the source frame rate.
 
 This mode is not guaranteed to prevent ID switches or increase FPS. It adds a full-frame detection stage but only runs pose for up to four selected people; test the same authorized clip against the unchanged RTMO-L pose-first baseline. First use may download YOLOX-X / RTMPose-X models; there are no new pip dependencies. Actual detector recall, attribution, tracking continuity and CUDA performance are unvalidated. Use permission-cleared footage, not a public repository or public output share.
+
+### Compact HUD (v0.12)
+
+The output remains a single annotated MP4 with no web dashboard. The renderer combines OpenCV for source-frame geometry and crops with Pillow/Inter typography and alpha-composited panels. The new layout has a smaller telemetry strip, stable compact subject cards, collision-aware scene chips, explicit tracking status, face preview with landmark overlay, motion history with real gaps, and signed geometric bars. On narrow portrait video the cards use two columns. On small inputs secondary telemetry entries are omitted to avoid collisions; full telemetry remains in the CSV and benchmark. Face geometry flags remain in CSV, while the overlay emphasizes values and missing/quality status. Only occupied HUD regions are alpha-blended to reduce full-frame conversion overhead.
+
+No model, association, measurement, inference, CSV, or output-frame-rate changes. Run the same v0.11 command; no dependency changes needed. Local validation: 74 unit tests and a 60-frame synthetic smoke run. A local controlled renderer-only microbenchmark showed median 16.8 ms vs 19.5 ms for the previous renderer (1280x720, synthetic 4-slot frames, one OpenCV thread); actual RTX/real-video throughput remains unverified.
 
 ### Tracking stability (v0.11)
 

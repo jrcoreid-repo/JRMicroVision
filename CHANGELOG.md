@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0
+- Compact Inter/Pillow HUD refresh: slim device telemetry, adaptive four-slot dock, cleaner face preview and status, collision-aware ID tags, signed geometry bars and gap-preserving motion plots.
+- Alpha-composite only occupied bands and scene tags; keep OpenCV for source geometry and crops. Full metrics remain in exports; no inference/track/measurement changes.
+- 74 local unit tests and 60 synthetic video frames decoded. Controlled local renderer-only median 16.8 ms vs 19.5 ms prior; actual RunPod throughput unverified.
+
 ## 0.11.0
 - Default person-first confidence cascade: strong boxes may start local paths; weak boxes may recover confirmed recent paths only. Vectorized motion/IoU/scale gates, tight gap association, merged-box and near-tie rejection. Legacy tracker available for A/B.
 - Locked subject slots stay missing after trajectory retirement; ambiguous visual holds are invalidated. No appearance, facial identity or cross-clip association. New association diagnostics distinguish low-score matches and uncertainty from true observations. Default stable geometric lifetime reduced to 0.8 seconds for cascade.
