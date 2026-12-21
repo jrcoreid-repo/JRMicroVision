@@ -1,11 +1,11 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.6.0 • **Status:** Research prototype; v0.6 experimental temporal tracking; dynamic classroom accuracy and GPU performance pending validation.
+**Version:** 0.7.0 • **Status:** Research prototype; v0.7 experimental visible facial geometry activity; actual accuracy and GPU performance pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.6
+## Implemented in v0.7
 
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
 - Geometric short-term tracking and anonymous per-clip IDs (not face recognition).
@@ -16,6 +16,7 @@ MicroVision analyzes a local classroom activity video and produces one annotated
 - Focus mode: at most four anonymous tracks at once, retaining selected IDs through a grace period. Focused tracks drive overlays and motion metrics.
 - Observable 2D head position and eye-line roll when the landmarks are visible; no emotion, gaze or 3D head pose inference.
 - Optional pose-linked face mode: YuNet face detection in selected head regions, RTMPose-Face6 106 landmarks, fresh per-slot face crops, approximate orientation. No face recognition or emotion classification.
+- Optional facial activity bar: measured short-window landmark deformation, not an emotion, engagement or attention classifier. Compact hardware strip and redesigned individual cards.
 - Optional stable mode: torso-joint and motion association, conservative ambiguity rejection, three-frame confirmation, locked slots, bounded and explicitly labeled visual HOLD. No facial ReID.
 - Fixed display slots remain in place even when all poses disappear; missing observations are N/A with gaps in individual histories, never interpolated.
 - Transparent Inter-font HUD with color-linked ID chips, individual time-series cards and a compact local hardware telemetry strip.
@@ -66,7 +67,7 @@ python main.py --input data/classroom.mp4 --max-subjects 4 --quality balanced --
 python main.py --input data/classroom.mp4 --max-subjects 4 --lock-subjects --output outputs/focus_locked
 ```
 
-### Upgrade an existing RunPod environment to v0.6
+### Upgrade an existing RunPod environment to v0.7
 
 ```bash
 cd /workspace/JRMicroVision
@@ -112,6 +113,22 @@ Use the same authorized clip and manual track annotations to compare. `slots.csv
 
 ```bash
 python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --face --stable --max-seconds 2 --output outputs/smoke_stable
+```
+
+### Visible facial activity (optional)
+
+```bash
+python main.py --input data/classroom.mp4 --model rtmo --quality performance --face --face-quality performance --stable --facial-activity --max-subjects 4 --output outputs/trial_activity_001
+```
+
+The bottom cards now show **FACIAL ACTIVITY**, a descriptive measurement of visible non-rigid landmark change—not a probability of an emotion or a measure of a student's emotional level, engagement or attention. The measure uses the 80th percentile residual separation of corresponding 106-point facial landmarks, after fitting a robust 2D similarity transform to remove translation, image-plane rotation and uniform scale, as percent of current face-box width. Compares approximately 0.20 seconds of contiguous observations (at 30 FPS, six frame intervals); a median of up to three consecutive valid results minimizes jitter. A 0–5% width display bar saturates at 5%; the numerical value and CSV retain the actual measurement. The scale is a visualization convention, not a validated emotion or clinical threshold.
+
+This experimental geometry requires face dimensions at least 36 pixels, at least 60 common visible landmarks, usable approximate head angles, and limited yaw/pitch change. Missing frames, small faces and large head motion produce N/A and reason codes rather than an invented zero. The system uses only new observations, never a HOLD crop or pose, and clears short histories on gaps and slot changes. Landmark model error, motion blur, viewpoint, speech and ordinary gestures can still affect the measure. It does not identify discrete expressions or internal feelings and must not be used for individual student judgments or grading. The 30 FPS source is not a validated micro-expression instrument. Use research-authorized footage and interpret visible geometry with manual annotation.
+
+No new models or packages required beyond the v0.5 face pipeline. `slots.csv` and `tracks.csv` export `facial_change_pct_width` and `facial_change_status`. The benchmark reports only coverage per slot and the measurement definition, not class emotional rankings. A fresh synthetic check with no model downloads:
+
+```bash
+python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --face --stable --facial-activity --max-seconds 2 --output outputs/smoke_activity
 ```
 
 ### Quality comparison
@@ -190,7 +207,8 @@ For research involving children, obtain appropriate permissions, apply data mini
 - v0.4: refined per-individual HUD and local hardware resource/cost profiling (this repo).
 - v0.4.1: persistent slot layout, explicit missing poses and per-slot coverage (this repo).
 - v0.5: optional pose-linked facial landmark and head-orientation prototype (this repo).
-- v0.6: opt-in temporal stability profile, bounded visual carry-over, and explicit dropout reporting (this repo); real-footage validation pending.
+- v0.6: opt-in temporal stability profile, bounded visual carry-over, and explicit dropout reporting (this repo).
+- v0.7: compact video HUD and optional descriptive facial landmark deformation signal (this repo); real footage validation pending.
 - v1.0: demonstration release after empirical validation.
 
 See [upstream dependencies](docs/DEPENDENCIES.md). No upstream weights are bundled; project license and release terms are to be decided by JR-CORE.

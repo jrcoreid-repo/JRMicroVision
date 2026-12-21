@@ -34,6 +34,7 @@ def args_parser():
     p.add_argument("--show-head",action=argparse.BooleanOptionalAction,default=None,help="Display observable head position and 2D eye-line roll")
     p.add_argument("--show-face-landmarks", action=argparse.BooleanOptionalAction, default=None, help="Draw visible facial points only with wholebody; never identifies faces")
     p.add_argument("--face",action=argparse.BooleanOptionalAction,default=None,help="Experimental per-slot face detector, landmarks and head orientation")
+    p.add_argument("--facial-activity","--expression",action=argparse.BooleanOptionalAction,default=None,help="Observable facial landmark deformation bar (not emotion classification); requires --face")
     p.add_argument("--face-quality",choices=["lightweight","balanced","performance"],default=None)
     p.add_argument("--min-face-px",type=float,default=None,help="Reject smaller source-image face boxes")
     p.add_argument("--hourly-cost",type=float,default=None,help="Optional USD/hour estimate for the measured processing loop (not actual billed cost)")
@@ -93,6 +94,7 @@ def main():
     cfg.setdefault("show_head",True)
     cfg.setdefault("face",False)
     cfg.setdefault("face_quality","performance")
+    cfg.setdefault("facial_activity",False)
     cfg.setdefault("min_face_px",28.0)
     cfg.setdefault("face_threshold",.45)
     cfg.setdefault("stable",False)
@@ -104,9 +106,11 @@ def main():
         cfg["lock_subjects"]=True
         cfg["max_missing_seconds"]=1.6
         cfg["focus_grace_seconds"]=2.0
-    for name in ("max_subjects","lock_subjects","show_head","focus_grace_seconds","max_missing_seconds","face","face_quality","min_face_px","visual_hold_seconds","face_det_threshold"):
+    for name in ("max_subjects","lock_subjects","show_head","focus_grace_seconds","max_missing_seconds","face","face_quality","min_face_px","visual_hold_seconds","face_det_threshold","facial_activity"):
         if getattr(args,name) is not None:
             cfg[name]=getattr(args,name)
+    if cfg["facial_activity"] and not cfg["face"]:
+        raise SystemExit("--facial-activity requires --face")
     if cfg["max_subjects"]<0 or any(not math.isfinite(cfg[k]) or cfg[k]<0 for k in ("focus_grace_seconds","max_missing_seconds")):
         raise SystemExit("Focus limit and retention durations must be finite and non-negative")
     if not math.isfinite(cfg["visual_hold_seconds"]) or not 0<=cfg["visual_hold_seconds"]<=.5:
@@ -172,6 +176,11 @@ def main():
         from .continuity import VisualContinuity
         visual=VisualContinuity(cfg["keypoint_threshold"],int(fps*cfg["visual_hold_seconds"]))
     individual=IndividualHistory(max(2,round(fps*cfg["history_seconds"])))
+    activity=None
+    if cfg["facial_activity"]:
+        from .facial_activity import FacialActivity,BAR_MAX_PCT
+        activity=FacialActivity(fps)
+    slot_activity=[0]*len(focus.slots)
     # OpenCV may use odd canvas dimensions incorrectly; pad 1px, no scaling.
     ow,oh=w+(w%2),h+(h%2)
     out.mkdir(parents=True,exist_ok=False)
@@ -203,8 +212,8 @@ def main():
             tc=csv.writer(tf)
             fc=csv.writer(ff)
             sc=csv.writer(sf)
-            sc.writerow(["frame","video_seconds","slot","track_id","status","face_status","body_visual_hold","face_visual_hold"])
-            tc.writerow(["frame","video_seconds","track_id","keypoint_mean_confidence","visible_body_keypoints","relative_pose_motion_per_s","visible_face_landmarks","head_x_px","head_y_px","head_roll_deg","face_detector_score","face_landmark_count","face_yaw_est_deg","face_pitch_est_deg","face_roll_2d_deg"])
+            sc.writerow(["frame","video_seconds","slot","track_id","status","face_status","body_visual_hold","face_visual_hold","facial_change_pct_width","facial_change_status"])
+            tc.writerow(["frame","video_seconds","track_id","keypoint_mean_confidence","visible_body_keypoints","relative_pose_motion_per_s","visible_face_landmarks","head_x_px","head_y_px","head_roll_deg","face_detector_score","face_landmark_count","face_yaw_est_deg","face_pitch_est_deg","face_roll_2d_deg","facial_change_pct_width","facial_change_status"])
             fc.writerow(["frame","video_seconds","active_tracks","detected_tracks_total","inference_ms","previous_processing_fps","face_stage_ms","face_observations"])
             while ok and (limit is None or idx<limit):
                 timestamp=idx/fps
@@ -225,6 +234,9 @@ def main():
                     face_stage_ms=(time.perf_counter()-tf0)*1000
                     face_times.append(face_stage_ms)
                     face_counts.append(len(faces))
+                if activity:activity.update(idx,faces,focus.slots[:4])
+                changes=activity.values if activity else {}
+                change_reasons=activity.reasons if activity else {}
                 render_tracks,render_faces=visual.update(idx,active,faces,focus.slots) if visual else (active,faces)
                 active_ids={t.id for t in active}
                 for j,id_ in enumerate(focus.slots):
@@ -238,9 +250,11 @@ def main():
                     face_hold=visual is not None and id_ in visual.face_hold
                     slot_body_holds[j]+=int(body_hold)
                     slot_face_holds[j]+=int(face_hold)
+                    value=changes.get(id_)
+                    slot_activity[j]+=int(value is not None)
                     sc.writerow([idx,f"{timestamp:.4f}",j+1,id_ if assigned else "",
                                  "observed" if observed else ("missing" if assigned else "unassigned"),
-                                 ("detected" if face is not None else ("missing" if observed else "no_pose")) if cfg["face"] and j<4 else "disabled",int(body_hold),int(face_hold)])
+                                 ("detected" if face is not None else ("missing" if observed else "no_pose")) if cfg["face"] and j<4 else "disabled",int(body_hold),int(face_hold),"" if value is None else f"{value:.4f}",change_reasons.get(id_,"unassigned" if id_ is None else "disabled")])
                 heads={t.id:head_observation(t,cfg["keypoint_threshold"]) for t in active} if cfg["show_head"] else {}
                 # In face mode suppress the old body eye-line fallback, so no weak
                 # body-based head values are silently substituted during face loss.
@@ -251,7 +265,7 @@ def main():
                 process_fps=float(1/np.mean(loop_times[-30:])) if loop_times else 0.0
                 rendered=draw_hud(frame,active,individual,timestamp,fps,process_fps,infer_ms,
                                   "SMOKE" if args.smoke else cfg["model"],cfg["keypoint_threshold"],
-                                  cfg["show_face_landmarks"],heads,len(detected),cfg["max_subjects"],sampler.latest(),slot_ids=focus.slots,faces=faces,face_mode=cfg["face"],face_ms=face_stage_ms,quality=cfg["quality"],render_tracks=render_tracks,render_faces=render_faces,visual=visual)
+                                  cfg["show_face_landmarks"],heads,len(detected),cfg["max_subjects"],sampler.latest(),slot_ids=focus.slots,faces=faces,face_mode=cfg["face"],face_ms=face_stage_ms,quality=cfg["quality"],render_tracks=render_tracks,render_faces=render_faces,visual=visual,activity=activity)
                 if ow!=w or oh!=h:
                     rendered=cv2.copyMakeBorder(rendered,0,oh-h,0,ow-w,cv2.BORDER_CONSTANT,value=(0,0,0))
                 writer.write(rendered)
@@ -270,7 +284,9 @@ def main():
                                  "" if face_obs is None else face_obs.count,
                                  "" if face_obs is None or face_obs.yaw is None else round(face_obs.yaw,2),
                                  "" if face_obs is None or face_obs.pitch is None else round(face_obs.pitch,2),
-                                 "" if face_obs is None or face_obs.roll is None else round(face_obs.roll,2)])
+                                 "" if face_obs is None or face_obs.roll is None else round(face_obs.roll,2),
+                                 "" if track.id not in changes else f"{changes[track.id]:.4f}",
+                                 change_reasons.get(track.id,"disabled")])
                 fc.writerow([idx,f"{timestamp:.4f}",len(active),len(detected),f"{infer_ms:.3f}",f"{process_fps:.2f}","" if face_stage_ms is None else f"{face_stage_ms:.3f}",len(faces)])
                 inference_times.append(infer_ms)
                 focus_counts.append(len(active))
@@ -328,6 +344,9 @@ def main():
              "inference_ms_p95":float(np.percentile(inference_times,95)),
              "face_stage_ms_median":float(np.median(face_times)) if face_times else None,
              "face_stage_ms_p95":float(np.percentile(face_times,95)) if face_times else None,
+             "facial_change":{"description":"Visible landmark deformation as percent face-box width; not emotion, attention or engagement",
+                "window_s":activity.window_s,"bar_max_pct_width":BAR_MAX_PCT,
+                "available_frames_by_slot":slot_activity[:4]} if activity else None,
              "face_model":{"providers":face_engine.providers,"url":face_engine.url,"detector_sha256":face_engine.detector_sha256} if face_engine else None,
              "face_observation_coverage":[{"slot":j+1,"pose_observed_frames":slot_observed[j],"face_detected_frames":n,
                  "face_detected_fraction_when_pose_observed":n/slot_observed[j] if slot_observed[j] else None}

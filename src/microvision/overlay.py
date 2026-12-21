@@ -27,6 +27,11 @@ def font(size,bold=False):
 def txt(draw,pos,value,size,color=WHITE,bold=False):
     draw.text(tuple(map(round,pos)),str(value),font=font(size,bold),fill=color+(255,) if len(color)==3 else color)
 
+def right_txt(draw,right,y,value,size,color=WHITE,bold=False):
+    value=str(value)
+    width=font(size,bold).getlength(value)
+    txt(draw,(right-width,y),value,size,color,bold)
+
 def panel(draw,box,rad=10,fill=PANEL):
     draw.rounded_rectangle(tuple(map(round,box)),radius=rad,fill=fill,outline=(93,125,147,95),width=1)
 
@@ -74,11 +79,11 @@ def face_preview(frame,face,w,h,color):
     return Image.fromarray(cv2.cvtColor(tile,cv2.COLOR_BGR2RGB)).convert("RGBA")
 
 def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,model,threshold,
-             show_face=False,heads=None,detected_total=None,focus_limit=4,telemetry=None,loop_cost=None,slot_ids=None,faces=None,face_mode=False,face_ms=None,quality=None,render_tracks=None,render_faces=None,visual=None):
+             show_face=False,heads=None,detected_total=None,focus_limit=4,telemetry=None,loop_cost=None,slot_ids=None,faces=None,face_mode=False,face_ms=None,quality=None,render_tracks=None,render_faces=None,visual=None,activity=None):
     im=frame.copy()
     h,w=im.shape[:2]; heads=heads or {}; telemetry=telemetry or {}; faces=faces or {}
     sc=max(.52,min(1.75,w/1280)); P=lambda n:max(1,round(n*sc))
-    pad=P(12);gap=P(8); header_h=P(78); card_h=P(174 if face_mode else 120)
+    pad=P(12);gap=P(8); header_h=P(48); card_h=P(202 if face_mode and activity is not None else (166 if face_mode else 120))
     tracks_by_id={t.id:t for t in tracks}
     render_tracks=tracks if render_tracks is None else render_tracks
     render_faces=faces if render_faces is None else render_faces
@@ -113,40 +118,36 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
             cv2.line(im,(x1,y),(x1,min(y+4,y2)),col,1)
             cv2.line(im,(x2,y),(x2,min(y+4,y2)),col,1)
     hud=Image.new("RGBA",(w,h),(0,0,0,0));d=ImageDraw.Draw(hud)
-    # Metric strip: legible, transparent dark glass above the scene.
-    panel(d,(pad,pad,w-pad,pad+header_h),P(12),(10,19,30,226))
-    left=P(228)
-    txt(d,(pad+P(13),pad+P(11)),"JR-CORE  /  MICROVISION",P(16),WHITE,True)
+    # Slim hardware strip: keep scene and per-subject cards visually dominant.
+    panel(d,(pad,pad,w-pad,pad+header_h),P(9),(10,19,30,218))
+    left=P(208)
+    txt(d,(pad+P(12),pad+P(6)),"JR-CORE / MICROVISION",P(13),WHITE,True)
     model_name={"wholebody":"RTMW","rtmpose":"RTMPOSE"}.get(model,model.upper())
     if model=="rtmo" and quality:
         model_name+={"lightweight":"-S","balanced":"-M","performance":"-L"}.get(quality,"")
     detected_total=len(tracks) if detected_total is None else detected_total
-    txt(d,(pad+P(13),pad+P(34)),f"v{__version__}  |  {model_name}  |  {timestamp:05.1f}s",P(11),DIM)
-    txt(d,(pad+P(13),pad+P(52)),f"FOCUS {len(tracks)}/{focus_limit or detected_total}  ·  ALL {detected_total}",P(11),COLORS[0],True)
+    txt(d,(pad+P(12),pad+P(26)),f"v{__version__}  |  {model_name}  |  {len(tracks)}/{focus_limit or detected_total}  |  {timestamp:05.1f}s",P(10),DIM)
     vram=telemetry.get("vram_used_mib");total=telemetry.get("vram_total_mib")
     rss=telemetry.get("process_rss_mib");gpu=telemetry.get("gpu_util_pct")
     power=telemetry.get("gpu_power_w");cpu=telemetry.get("process_cpu_cores")
-    gpu_name=telemetry.get("gpu_name")
-    gpu_short=(gpu_name or "GPU").replace("NVIDIA ","").replace("GeForce ","")
+    temp=telemetry.get("gpu_temp_c")
     entries=[
-        ("PROCESS FPS",fmt(processing_fps if processing_fps else None,"{:.1f}"),f"source {fps_src:.0f}",COLORS[0]),
-        ("BODY INFER",fmt(infer_ms,"{:.1f} ms"),"backend",WHITE),
-        ("GPU LOAD",fmt(gpu,"{:.0f}%"),gpu_short[:18],WHITE),
-        ("VRAM",f"{vram/1024:.1f}/{total/1024:.0f} GiB" if vram is not None and total else "N/A","device",WHITE),
-        ("RAM",fmt(rss/1024 if rss is not None else None,"{:.2f} GiB"),"process RSS",WHITE),
-        ("CPU",fmt(cpu,"{:.1f} cores"),"process",WHITE),
-        ("GPU POWER",fmt(power,"{:.0f} W"),fmt(telemetry.get("gpu_temp_c"),"{:.0f}°C"),WHITE)]
-    if face_mode:entries.insert(2,("FACE STAGE",fmt(face_ms,"{:.1f} ms"),"all slots",WHITE))
-    avail=w-2*pad-left-P(10)
-    if avail<P(640):
-        entries=entries[:5]
+        ("FPS / SOURCE",f"{processing_fps:.1f} / {fps_src:.0f}" if processing_fps else f"N/A / {fps_src:.0f}",COLORS[0]),
+        ("BODY INFER",fmt(infer_ms,"{:.1f} ms"),WHITE),
+        ("GPU LOAD",fmt(gpu,"{:.0f}%"),WHITE),
+        ("VRAM",f"{vram/1024:.1f}/{total/1024:.0f} GiB" if vram is not None and total else "N/A",WHITE),
+        ("RAM",fmt(rss/1024 if rss is not None else None,"{:.2f} GiB"),WHITE),
+        ("CPU",fmt(cpu,"{:.1f} cores"),WHITE),
+        ("POWER / TEMP",f"{fmt(power,'{:.0f}W')} / {fmt(temp,'{:.0f}°C')}",WHITE)]
+    if face_mode:entries.insert(2,("FACE STAGE",fmt(face_ms,"{:.1f} ms"),WHITE))
+    avail=w-2*pad-left-P(8)
+    if avail<P(600):entries=entries[:5]
     colw=max(1,avail/len(entries))
-    for i,(label,value,sub,c) in enumerate(entries):
+    for i,(label,value,c) in enumerate(entries):
         x=pad+left+colw*i
-        d.line([(x,pad+P(12)),(x,pad+header_h-P(12))],fill=(105,128,143,83),width=1)
-        txt(d,(x+P(10),pad+P(11)),label,P(10),DIM,True)
-        txt(d,(x+P(10),pad+P(29)),value,P(16),c,True)
-        txt(d,(x+P(10),pad+P(53)),sub,P(10),DIM)
+        d.line([(x,pad+P(8)),(x,pad+header_h-P(8))],fill=(105,128,143,60),width=1)
+        txt(d,(x+P(9),pad+P(5)),label,P(9),DIM,True)
+        txt(d,(x+P(9),pad+P(21)),value,P(13),c,True)
     # Small ID chips in the scene: no full opaque bounding boxes or long labels.
     for t in list(render_tracks)+[v[1] for v in body_hold.values()]:
         held=t.id in body_hold
@@ -188,9 +189,12 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
             conf_text="N/A"
         if face_mode:
             obs=faces.get(id_)
-            # Fixed-size thumbnail stays present even if face or body is missing.
-            px,py=round(x0+P(11)),round(y0+P(33))
-            pw,ph=P(99),P(113)
+            status="POSE HOLD" if id_ in body_hold else ("NO POSE" if id_ is not None and t is None else ("WAITING" if id_ is None else ("FACE LIVE" if obs is not None and obs.count>=40 else ("LOW LM" if obs else ("FACE HOLD" if id_ in face_hold else "NO FACE")))))
+            status_color=color if status=="FACE LIVE" else ((245,192,105) if "HOLD" in status else DIM)
+            right_txt(d,x1-P(12),y0+P(12),status,P(10),status_color,True)
+            # Compact face preview; retain only an explicitly timed last observation.
+            px,py=round(x0+P(12)),round(y0+P(36))
+            pw,ph=P(82),P(78)
             if obs is not None:
                 tile=face_preview(frame,render_faces.get(id_,obs),pw,ph,color)
                 if tile is not None:
@@ -198,29 +202,41 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
                     if visual is not None:visual.face_tiles[id_]=tile
             elif id_ in face_hold and visual is not None and id_ in visual.face_tiles:
                 tile=visual.face_tiles[id_]
-                if tile.size==(pw,ph):hud.paste(tile,(px,py))
-                else:hud.paste(tile.resize((pw,ph)),(px,py))
-                # Always timestamp the cached tile: no claim it is the current face.
-                d.rectangle((px,py+ph-P(21),px+pw,py+ph),fill=(26,33,43,245))
-                txt(d,(px+P(5),py+ph-P(18)),f"HOLD {face_hold[id_][0]/fps_src:.2f}s",P(10),(245,192,105),True)
+                hud.paste(tile if tile.size==(pw,ph) else tile.resize((pw,ph)),(px,py))
+                d.rectangle((px,py+ph-P(19),px+pw,py+ph),fill=(26,33,43,245))
+                txt(d,(px+P(4),py+ph-P(16)),f"HOLD {face_hold[id_][0]/fps_src:.2f}s",P(9),(245,192,105),True)
             else:
                 d.rounded_rectangle((px,py,px+pw,py+ph),radius=P(5),fill=(18,30,43,245))
-                txt(d,(px+P(13),py+P(46)), "NO FACE",P(11),DIM,True)
-            d.rounded_rectangle((px,py,px+pw,py+ph),radius=P(5),outline=color+(170,),width=1)
-            gx=x0+P(121)
+                txt(d,(px+P(12),py+P(29)),"NO FACE",P(10),DIM,True)
+            d.rounded_rectangle((px,py,px+pw,py+ph),radius=P(5),outline=color+(120,),width=1)
+            gx=x0+P(104)
             cnt=f"{obs.count}/106" if obs is not None else "N/A"
-            txt(d,(gx,y0+P(34)),f"FACE LM  {cnt}",P(11),WHITE,True)
-            # Distinguish approximate orientation from directly observed roll.
+            txt(d,(gx,y0+P(37)),f"LANDMARKS  {cnt}",P(11),WHITE,True)
+            txt(d,(gx,y0+P(54)),"POSE  "+conf_text,P(11),DIM)
             yaw=fmt(obs.yaw if obs else None,"{:+.0f}°")
             pitch=fmt(obs.pitch if obs else None,"{:+.0f}°")
             roll=fmt(obs.roll if obs else None,"{:+.0f}°")
-            txt(d,(gx,y0+P(52)),f"YAW {yaw}  |  PITCH {pitch}",P(10),DIM)
-            txt(d,(gx,y0+P(67)),f"ROLL {roll}  |  EST.",P(10),DIM)
-            txt(d,(gx,y0+P(83)),"POSE "+conf_text,P(10),DIM)
-            txt(d,(gx,y0+P(101)),"MOTION "+fmt(t.motion if t else None,"{:.2f}"),P(12),color if t else DIM,True)
-            status="POSE HOLD" if id_ in body_hold else ("NO POSE" if id_ is not None and t is None else ("WAITING" if id_ is None else ("FACE OK" if obs is not None and obs.count>=40 else ("LOW LM" if obs else ("FACE HOLD" if id_ in face_hold else "NO FACE")))))
-            txt(d,(x0+P(12),y0+P(152)),status,P(10),color if status=="FACE OK" else DIM,True)
-            gy=y0+P(121);gh=P(28);gw=max(P(20),x1-gx-P(10))
+            txt(d,(gx,y0+P(73)),f"YAW {yaw}  |  PITCH {pitch}",P(11),DIM)
+            txt(d,(gx,y0+P(91)),f"ROLL {roll}  |  EST.",P(10),DIM)
+            d.line((x0+P(12),y0+P(118),x1-P(12),y0+P(118)),fill=(93,125,147,65),width=1)
+            txt(d,(x0+P(12),y0+P(125)),"BODY MOTION",P(9),DIM,True)
+            txt(d,(x0+P(12),y0+P(139)),fmt(t.motion if t else None,"{:.2f}"),P(15),color if t else DIM,True)
+            gx=x0+P(117); gy=y0+P(125);gh=P(20);gw=max(P(20),x1-gx-P(12))
+            if activity is not None:
+                from .facial_activity import BAR_MAX_PCT
+                value=activity.values.get(id_)
+                reason=activity.reasons.get(id_,"WAITING")
+                # Measured face geometry change, not a probability or emotion score.
+                d.line((x0+P(12),y0+P(157),x1-P(12),y0+P(157)),fill=(93,125,147,80),width=1)
+                txt(d,(x0+P(12),y0+P(162)),"FACIAL ACTIVITY",P(11),WHITE,True)
+                right_txt(d,x1-P(12),y0+P(161),fmt(value,"{:.1f}%"),P(13),color if value is not None else DIM,True)
+                bx0=x0+P(12);bx1=x1-P(12);by=y0+P(179);bh=P(6)
+                d.rounded_rectangle((bx0,by,bx1,by+bh),radius=P(3),fill=(38,52,66,255))
+                if value is not None and value>0:
+                    end=bx0+min(value/BAR_MAX_PCT,1)*(bx1-bx0)
+                    d.rounded_rectangle((bx0,by,max(bx0+1,end),by+bh),radius=P(3),fill=color+(255,))
+                desc=f"0–{BAR_MAX_PCT:.0f}% WIDTH  /  {activity.window_s:.2f}s" if value is not None else reason
+                txt(d,(bx0,y0+P(188)),desc,P(9),DIM)
         else:
             txt(d,(x0+P(12),y0+P(34)), "POSE "+conf_text,P(11),DIM)
             head=heads.get(id_) if t is not None else None
@@ -251,7 +267,7 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
             else:
                 d.point(point,fill=color+(255,))
             prev=point
-        txt(d,(gx,y0+P(154 if face_mode else 101)),f"{individual.frames/fps_src:.0f}s  ·  0–{ymax:.1f} rel/s",P(9),DIM)
+        txt(d,(gx,y0+P(146 if face_mode else 101)),f"{individual.frames/fps_src:.0f}s  ·  0–{ymax:.1f} rel/s",P(9),DIM)
     if model=="SMOKE":
         txt(d,(pad+P(12),pad+header_h+P(5)),"SYNTHETIC TEST · NOT AI",P(14),(255,180,100),True)
     out=Image.alpha_composite(Image.fromarray(cv2.cvtColor(im,cv2.COLOR_BGR2RGB)).convert("RGBA"),hud).convert("RGB")

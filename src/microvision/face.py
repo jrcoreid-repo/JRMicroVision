@@ -204,5 +204,9 @@ def synthetic_faces(frame,tracks,idx):
         if b is None:continue
         theta=np.linspace(0,2*np.pi,106,endpoint=False)
         pts=np.column_stack((cx+26*np.cos(theta),cy+31*np.sin(theta)))
+        # Synthetic non-rigid deformation for testing the activity visualization.
+        # These circles are NOT face measurements, predictions or expressions.
+        mask=(theta>.15*np.pi)&(theta<.92*np.pi)
+        pts[mask,1]+=4.5*np.sin(idx*.22+t.id*.8)
         out[t.id]=FaceObservation(b,pts,np.ones(106),.99,106,8.,-4.,2.)
     return out

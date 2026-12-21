@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+- Compact hardware parameter strip and redesigned four subject cards, preserving source-video overlay only.
+- Optional facial activity bar (short-window non-rigid landmark displacement in percent of visible face-box width). No emotion categories, emotion intensity, attention or engagement scoring.
+- Quality and head-angle gates; no fabrication during missing frames or visual holds. Per-frame measured values and reasons plus benchmark coverage.
+- 38 local unit tests and synthetic dropouts + deformation render passed; real-footage metric interpretation, landmark accuracy and CUDA performance pending validation.
+
 ## 0.6.0
 - Added opt-in stable profile: torso-joint displacement and motion association, three-consecutive-frame confirmation, ambiguous-match abstention, locked slots and finite 1.6 s geometry retention.
 - Adaptive display-only smoothing of current pose and face landmarks; at most 0.25 s labeled visual holds by default. No carried-forward measurements, identity recognition or face matching.
