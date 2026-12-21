@@ -240,7 +240,7 @@ class FaceBackend:
         self.last_landmark_ms=(time.perf_counter()-landmark_start)*1000
         return result
 
-def synthetic_faces(frame,tracks,idx,person_first=False):
+def synthetic_faces(frame,tracks,idx,person_first=False,structured_geometry=False):
     """Synthetic-only geometry for HUD tests; never read a real face model."""
     out={}
     for t in tracks:
@@ -257,5 +257,8 @@ def synthetic_faces(frame,tracks,idx,person_first=False):
         # These circles are NOT face measurements, predictions or expressions.
         mask=(theta>.15*np.pi)&(theta<.92*np.pi)
         pts[mask,1]+=4.5*np.sin(idx*.22+t.id*.8)
+        if structured_geometry:
+            from .facial_geometry import synthetic_layout
+            pts=synthetic_layout(pts,cx,cy,idx,t.id)
         out[t.id]=FaceObservation(b,pts,np.ones(106),.99,106,8.,-4.,2.)
     return out

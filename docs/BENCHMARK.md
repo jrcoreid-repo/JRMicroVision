@@ -2,6 +2,10 @@
 
 Use the same authorized clip for all model comparisons. Record source resolution, source frame rate, duration, camera motion, visibility and lighting. Report exact model family/quality, package versions, GPU and driver, VRAM, and CUDA provider. Preserve config and command.
 
+## Facial geometry (v0.10)
+
+Optional geometric measurements use observed inter-eye distance as a scale, plus a temporary initial brow reference; values are not calibrated FACS action units or probabilities. Validate landmark topology, camera pose, size, measurement repeatability and reference behavior against annotated staged images/video. Report missingness and accuracy independently; never interpret descriptive flags as internal affect, engagement, or classroom performance. JSON availability counts do not imply correctness. No new model is required.
+
 ## Parallel comparison (v0.9)
 
 Use the same clip, models, focus initialization, confidence, face flags, worker thread setting and machine. Compare worker counts 1/2/4 and async writer on/off, with different output directories; `--opencv-threads 1` isolates the effect of worker count. Record `stage_profile` and processing FPS, GPU telemetry and VRAM, not just GPU utilization. GPU kernels may serialize even with concurrent crop submission. `profile.csv` records per-frame stage wall times; `body_backend_ms` includes person detection and selected pose, `face_stage_ms` includes face detection and landmark work. Do not sum nested stages, and async encode happens concurrently. All completed frames are encoded in order, and final queue drain is included in measured wall time; final H.264 transcoding remains excluded. No inference frames skipped. Validate real model geometry and attribution before claiming equivalence.

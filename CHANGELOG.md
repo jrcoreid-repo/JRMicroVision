@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0
+- Optional facial geometry: lip corner lift, mouth gap, and temporary-reference brow movement. Four bars describe measurements in percent of observed inter-eye distance; no emotion or FACS/AU classification.
+- Fresh landmark/angle/scale validation and explicit missing values, with geometric flags and restricted CSV + coverage. Existing pose/face models and parallel processing unchanged.
+- 60 local unit tests passed and 60 synthetic video frames decoded; real geometry and GPU performance unvalidated.
+
 ## 0.9.0
 - Optional 1–4 concurrent per-crop workers for person-first pose and per-slot face stages; each YuNet worker has its own detector, model weights/session shared.
 - Optional bounded asynchronous video writing, cached HUD text rasterization, and separate median/p95 stage-wall-time profiling. No intentional frame skips, model changes or slot changes.

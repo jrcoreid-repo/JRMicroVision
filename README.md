@@ -1,11 +1,11 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.9.0 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
+**Version:** 0.10.0 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.9
+## Implemented in v0.10
 
 - Optional person-first pipeline: track detector boxes for the full frame, lock up to four initially largest confirmed boxes, then estimate pose and face only for selected visible boxes.
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
@@ -99,6 +99,27 @@ A current person box keeps its ID visible even if pose estimation fails; face se
 For diagnosis, add `--show-person-candidates --person-conf 0.40 --focus-init-seconds 1.5`. Unselected detections appear in gray with track ID (or unmatched), confidence and image-area percentage; selected IDs show confidence on their tag. `persons.csv` records post-detector boxes, confidence, area, association and selection, not ground truth. If a foreground person has a gray box, investigate ranking/association; if there is no box, investigate detector recall, occlusion or upstream NMS. Lowering the confidence threshold may help raw detections but can admit false positives and cannot recover boxes already suppressed by embedded NMS. The initial observation window delays pose/face processing; it is not a change to the source frame rate.
 
 This mode is not guaranteed to prevent ID switches or increase FPS. It adds a full-frame detection stage but only runs pose for up to four selected people; test the same authorized clip against the unchanged RTMO-L pose-first baseline. First use may download YOLOX-X / RTMPose-X models; there are no new pip dependencies. Actual detector recall, attribution, tracking continuity and CUDA performance are unvalidated. Use permission-cleared footage, not a public repository or public output share.
+
+### Visible facial geometry (v0.10 experimental)
+
+Add `--facial-geometry` to face mode. It reuses the existing Face6 LaPa-format 106 landmarks without another inference model. The HUD adds four geometric measurements expressed as percent of the observed inter-eye-center distance:
+
+- Lip lift: signed height of the inner lip center relative to both outer corners (positive when both corners are above the center).
+- Mouth gap: visible inner lip separation.
+- Brow up Δ: signed change in central brow-to-eye height relative to a temporary first valid reference.
+- Brows in Δ: signed decrease in the inner-brow spacing relative to that reference.
+
+The brow reference is the median of the first 0.5 seconds of consecutive valid observations; it is not assumed neutral. It resets on face/region loss, ID replacement or a large change in head orientation. Bars indicate positive geometry direction only; negative values are shown numerically. The bar display ranges are 15, 35, 12 and 12% of observed inter-eye distance respectively; raw values are not clipped. Non-exclusive descriptive flags are based on simple illustrative geometry thresholds (not trained probabilities, emotion categories, FACS/AU coding, personality, attention or performance). No flag means no threshold crossed, not a neutral emotional state. Geometry uses fresh observations only; missing facial evidence remains blank/N/A even during visual HOLD. Small faces, substantial head turns, invalid angles and missing landmarks are rejected.
+
+```bash
+python main.py --input data/classroom_v3.mp4 --pipeline person-first \
+  --quality performance --max-subjects 4 --person-conf 0.40 \
+  --focus-init-seconds 1.5 --stable --face --face-quality performance \
+  --facial-activity --facial-geometry --parallel-workers 4 --async-write \
+  --output outputs/trial_v3_geometry
+```
+
+Restricted `facial_geometry.csv` records geometric observations, missing reasons and descriptive flags per selected slot/frame; no raw landmark arrays or affect inference. Source mapping: [MMPose LaPa-to-COCO landmark correspondence](https://github.com/open-mmlab/mmpose/blob/main/configs/wholebody_2d_keypoint/rtmpose/cocktail14/rtmw-l_8xb320-270e_cocktail14-384x288.py), [Face6 model zoo](https://mmpose.readthedocs.io/en/dev-1.x/model_zoo/face_2d_keypoint.html). Actual model landmark ordering, geometry accuracy and GPU throughput must be confirmed using appropriately authorized staged footage before use in research. These are geometric proxies, not a validated FACS detector.
 
 ### Parallel crop workers and performance profiling (v0.9)
 

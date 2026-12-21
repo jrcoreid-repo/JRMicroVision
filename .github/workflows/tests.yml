@@ -57,7 +57,7 @@ jobs:
           assert ok and frame.shape[:2]==(720,1280)
           print("Verified synthetic-video pipeline.")
           PY
-      - run: python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --pipeline person-first --model rtmpose --quality performance --face --stable --facial-activity --show-person-candidates --parallel-workers 4 --async-write --max-seconds 2 --no-h264 --output outputs/ci_person_first
+      - run: python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --pipeline person-first --model rtmpose --quality performance --face --stable --facial-activity --facial-geometry --show-person-candidates --parallel-workers 4 --async-write --max-seconds 2 --no-h264 --output outputs/ci_person_first
       - name: Verify person-first independent dropouts
         run: |
           python - <<'PY'
@@ -73,6 +73,14 @@ jobs:
           assert len(list(csv.DictReader((root/'profile.csv').open())))==60
           rows=list(csv.DictReader((root/'slots.csv').open()))
           assert len(rows)==240 and all(None not in r for r in rows)
+          geometry=list(csv.DictReader((root/'facial_geometry.csv').open()))
+          assert len(geometry)==len(rows)
+          assert any(r['brow_up_delta_pct_eye_distance'] for r in geometry)
+          for r,s in zip(geometry,rows):
+              assert (r['frame'],r['slot'],r['track_id'])==(s['frame'],s['slot'],s['track_id'])
+              if s['face_status']!='detected':
+                  assert all(not v for k,v in r.items() if k.endswith('_pct_eye_distance'))
+                  assert not r['visible_geometry_flags']
           for i in range(29):
               assert all(not r['track_id'] for r in rows if int(r['frame'])==i)
           for i in range(29,60):

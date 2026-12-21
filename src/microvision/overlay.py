@@ -95,11 +95,11 @@ def face_preview(frame,face,w,h,color):
     return Image.fromarray(cv2.cvtColor(tile,cv2.COLOR_BGR2RGB)).convert("RGBA")
 
 def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,model,threshold,
-             show_face=False,heads=None,detected_total=None,focus_limit=4,telemetry=None,loop_cost=None,slot_ids=None,faces=None,face_mode=False,face_ms=None,quality=None,render_tracks=None,render_faces=None,visual=None,activity=None,person_tracks=None,person_detect_ms=None,selected_pose_ms=None,person_candidates=None,focus_initializing=False):
+             show_face=False,heads=None,detected_total=None,focus_limit=4,telemetry=None,loop_cost=None,slot_ids=None,faces=None,face_mode=False,face_ms=None,quality=None,render_tracks=None,render_faces=None,visual=None,activity=None,person_tracks=None,person_detect_ms=None,selected_pose_ms=None,person_candidates=None,focus_initializing=False,geometry=None):
     im=frame.copy()
     h,w=im.shape[:2]; heads=heads or {}; telemetry=telemetry or {}; faces=faces or {}
     sc=max(.52,min(1.75,w/1280)); P=lambda n:max(1,round(n*sc))
-    pad=P(12);gap=P(8); header_h=P(48); card_h=P(202 if face_mode and activity is not None else (166 if face_mode else 120))
+    pad=P(12);gap=P(8); header_h=P(48); base_card_h=202 if face_mode and activity is not None else (166 if face_mode else 120); card_h=P(base_card_h+(79 if face_mode and geometry is not None else 0))
     tracks_by_id={t.id:t for t in tracks}
     person_first=person_tracks is not None
     persons_by_id={t.id:t for t in person_tracks or []}
@@ -286,6 +286,33 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
                     d.rounded_rectangle((bx0,by,max(bx0+1,end),by+bh),radius=P(3),fill=color+(255,))
                 desc=f"0–{BAR_MAX_PCT:.0f}% WIDTH  /  {activity.window_s:.2f}s" if value is not None else reason
                 txt(d,(bx0,y0+P(188)),desc,P(9),DIM)
+            if geometry is not None:
+                from .facial_geometry import METRICS,DISPLAY_MAX
+                base=y0+P(base_card_h)
+                d.line((x0+P(12),base,x1-P(12),base),fill=(93,125,147,80),width=1)
+                txt(d,(x0+P(12),base+P(5)),"FACE GEOMETRY",P(10),WHITE,True)
+                right_txt(d,x1-P(12),base+P(6),"% EYE DIST.",P(9),DIM)
+                values=geometry.values.get(id_,{})
+                flags=geometry.signals.get(id_,[])
+                reason=geometry.reasons.get(id_,"WAITING")
+                labels=("LIP LIFT","MOUTH GAP","BROW UP Δ","BROWS IN Δ")
+                half=(cw-P(36))/2
+                for k,(key,label,maxv) in enumerate(zip(METRICS,labels,DISPLAY_MAX)):
+                    xx=x0+P(12)+(half+P(12))*(k%2); yy=base+P(20)+P(21)*(k//2)
+                    value=values.get(key)
+                    fmt_value=fmt(value,"{:+.1f}" if key!="mouth_gap" else "{:.1f}")
+                    txt(d,(xx,yy),label,P(9),DIM,True)
+                    right_txt(d,xx+half,yy,fmt_value,P(10),color if value is not None else DIM,True)
+                    d.rounded_rectangle((xx,yy+P(13),xx+half,yy+P(17)),radius=P(2),fill=(38,52,66,255))
+                    if value is not None and value>0:
+                        end=xx+min(value/maxv,1)*half
+                        d.rounded_rectangle((xx,yy+P(13),max(xx+1,end),yy+P(17)),radius=P(2),fill=color+(255,))
+                # Flags describe measured shapes; multiple can occur together.
+                short={"LIP CORNERS UP":"LIPS UP","MOUTH OPEN":"MOUTH OPEN","BROW UP":"BROW UP","BROWS IN":"BROWS IN"}
+                line=" / ".join(short[v] for v in flags[:2]) if flags else ("NO FLAG" if reason=="OBSERVED" else reason)
+                if len(flags)>2:line+=f" +{len(flags)-2}"
+                txt(d,(x0+P(12),base+P(65)),line,P(9),color if flags else DIM,True)
+                if flags and reason!="OBSERVED":right_txt(d,x1-P(12),base+P(65),reason,P(9),DIM)
         else:
             txt(d,(x0+P(12),y0+P(34)), "POSE "+conf_text,P(11),DIM)
             head=heads.get(id_) if t is not None else None
