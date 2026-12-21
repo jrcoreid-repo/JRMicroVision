@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1
+- Preserve actual YOLOX detector scores from embedded-NMS or raw model outputs; configurable confidence filter, default 0.40.
+- Person-first locks slots after a one-second observation window using median area weighted by square-root confidence and temporal coverage; brief loss at selection can still reserve a slot.
+- Selected ID confidence labels, optional gray unselected candidate boxes with confidence/area, and restricted persons.csv diagnostic export.
+- 48 local unit tests and synthetic dropout render passed. Real GPU and actual detector output/recall remain unverified.
+
 ## 0.8.0
 - Optional person-first mode: YOLOX person boxes, motion/IoU association for all boxes, initially largest confirmed subject slots locked, RTMPose only on selected boxes.
 - Independent person/pose/face observation status, spatial face search when pose is missing, box corner markers and separate stage times.

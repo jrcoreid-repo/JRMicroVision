@@ -57,7 +57,7 @@ jobs:
           assert ok and frame.shape[:2]==(720,1280)
           print("Verified synthetic-video pipeline.")
           PY
-      - run: python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --pipeline person-first --model rtmpose --quality performance --face --stable --facial-activity --max-seconds 2 --no-h264 --output outputs/ci_person_first
+      - run: python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --pipeline person-first --model rtmpose --quality performance --face --stable --facial-activity --show-person-candidates --max-seconds 2 --no-h264 --output outputs/ci_person_first
       - name: Verify person-first independent dropouts
         run: |
           python - <<'PY'
@@ -69,11 +69,16 @@ jobs:
           assert meta['tracking_basis']=='person_detector_box' and meta['max_selected_person_tracks']==4
           rows=list(csv.DictReader((root/'slots.csv').open()))
           assert len(rows)==240 and all(None not in r for r in rows)
-          for i in range(2,60):
+          for i in range(29):
+              assert all(not r['track_id'] for r in rows if int(r['frame'])==i)
+          for i in range(29,60):
               assert [r['track_id'] for r in rows if int(r['frame'])==i]==['1','2','3','4']
           assert any(r['person_status']=='observed' and r['status']=='missing' and r['face_status']=='detected' for r in rows)
           assert any(r['person_status']=='missing' and r['track_id']=='2' for r in rows)
           assert all(r['face_status']!='detected' and r['status']!='observed' for r in rows if r['person_status']!='observed')
+          persons=list(csv.DictReader((root/'persons.csv').open()))
+          assert persons and all(0<=float(r['confidence'])<=1 for r in persons)
+          assert any(not r['selected_slot'] for r in persons)
           tr=list(csv.DictReader((root/'tracks.csv').open()))
           assert all(not r['keypoint_mean_confidence'] and not r['relative_pose_motion_per_s'] for r in tr if r['pose_status']=='missing')
           assert all(None not in r for r in tr)

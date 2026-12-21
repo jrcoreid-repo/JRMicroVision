@@ -9,6 +9,7 @@ This is an observation tool, not a student assessment system. Before processing 
 - Person-first uses detector-box geometry and short motion association only, with no appearance descriptors or face matching; it cannot reliably recover identity after long occlusion. Pose/face crops are transient in-memory model inputs.
 - IDs are temporary across each video run, non-identifying within the system, and cannot establish who a student is. Video may still make people identifiable.
 - No names, face recognition, face embeddings, class ranking, emotional profiling, attention scoring, or automated decisions about individuals.
+- The person-first diagnostic persons.csv contains anonymous per-frame detector boxes, confidence and short-lived track IDs, including unselected candidates; treat it as restricted research data.
 - Track/subject/slot CSV exports contain timing and pose-motion indicators and therefore remain restricted research data. No raw facial landmarks exported in this version.
 - Resource telemetry (telemetry.csv) is sampled locally and not sent to an external analytics service by the sampler; it records device and process metrics only.
 - Optional face mode composites enlarged face crops and landmark dots into the annotated video, not separate crop files. Outputs can make subjects easier to identify and require restricted handling. Numeric face counts and approximate angles are exported, but not raw facial landmark arrays or face embeddings. Use appropriate permission covering processing of face geometry, cloud transfer, and client demonstrations.

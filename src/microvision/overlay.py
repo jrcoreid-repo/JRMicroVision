@@ -79,7 +79,7 @@ def face_preview(frame,face,w,h,color):
     return Image.fromarray(cv2.cvtColor(tile,cv2.COLOR_BGR2RGB)).convert("RGBA")
 
 def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,model,threshold,
-             show_face=False,heads=None,detected_total=None,focus_limit=4,telemetry=None,loop_cost=None,slot_ids=None,faces=None,face_mode=False,face_ms=None,quality=None,render_tracks=None,render_faces=None,visual=None,activity=None,person_tracks=None,person_detect_ms=None,selected_pose_ms=None):
+             show_face=False,heads=None,detected_total=None,focus_limit=4,telemetry=None,loop_cost=None,slot_ids=None,faces=None,face_mode=False,face_ms=None,quality=None,render_tracks=None,render_faces=None,visual=None,activity=None,person_tracks=None,person_detect_ms=None,selected_pose_ms=None,person_candidates=None,focus_initializing=False):
     im=frame.copy()
     h,w=im.shape[:2]; heads=heads or {}; telemetry=telemetry or {}; faces=faces or {}
     sc=max(.52,min(1.75,w/1280)); P=lambda n:max(1,round(n*sc))
@@ -106,6 +106,9 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
             for pt,score in zip(obs.points,obs.scores):
                 if score>0 and np.isfinite(pt).all():
                     cv2.circle(im,tuple(np.rint(pt).astype(int)),1,col,-1,cv2.LINE_AA)
+    for candidate,id_ in person_candidates or []:
+        x1,y1,x2,y2=map(round,candidate.box)
+        cv2.rectangle(im,(x1,y1),(x2-1,y2-1),(145,145,145),1,cv2.LINE_AA)
     for t in person_tracks or []:
         x1,y1,x2,y2=map(round,t.detection.box)
         c=color_map.get(t.id,COLORS[(t.id-1)%len(COLORS)])[::-1]
@@ -159,6 +162,17 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
         d.line([(x,pad+P(8)),(x,pad+header_h-P(8))],fill=(105,128,143,60),width=1)
         txt(d,(x+P(9),pad+P(5)),label,P(9),DIM,True)
         txt(d,(x+P(9),pad+P(21)),value,P(13),c,True)
+    if focus_initializing:
+        txt(d,(pad+P(12),pad+header_h+P(7)),"SELECTING FOREGROUND SUBJECTS",P(12),COLORS[0],True)
+    for candidate,id_ in person_candidates or []:
+        x1,y1,x2,y2=map(round,candidate.box)
+        size_pct=100*(x2-x1)*(y2-y1)/(w*h)
+        label=f"#{id_ or '-'}  {candidate.confidence:.0%}  |  {size_pct:.1f}%"
+        tw=P(118);th=P(17)
+        xx=np.clip(x1,pad,w-pad-tw);yy=np.clip(y1,pad+header_h+P(25),h-pad-card_h-th)
+        if yy<pad+header_h+P(25):continue
+        d.rounded_rectangle((xx,yy,xx+tw,yy+th),radius=P(3),fill=(25,32,42,205))
+        txt(d,(xx+P(4),yy+P(2)),label,P(9),DIM)
     # Small ID chips in the scene: no full opaque bounding boxes or long labels.
     tagged=list(person_tracks) if person_first else list(render_tracks)
     tagged+= [v[1] for k,v in body_hold.items() if k not in persons_by_id]
@@ -167,7 +181,9 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
         col=(118,130,145) if held else color_map.get(t.id,COLORS[(t.id-1)%len(COLORS)])
         x1,y1,_,_=t.detection.box
         label=f"ID {t.id:03d}  HOLD" if held else f"ID {t.id:03d}"
-        tw=P(106 if held else 64);th=P(21)
+        scored=person_first and not held and t.detection.confidence is not None
+        if scored:label+=f"  {t.detection.confidence:.0%}"
+        tw=P(106 if held or scored else 64);th=P(21)
         x=np.clip(round(x1),pad,w-pad-tw)
         y=np.clip(round(y1)-th-gap,pad+header_h+gap,h-pad-card_h-th-gap)
         if y<pad+header_h+gap: continue
@@ -287,6 +303,6 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
             prev=point
         txt(d,(gx,y0+P(146 if face_mode else 101)),f"{individual.frames/fps_src:.0f}s  ·  0–{ymax:.1f} rel/s",P(9),DIM)
     if model=="SMOKE":
-        txt(d,(pad+P(12),pad+header_h+P(5)),"SYNTHETIC TEST · NOT AI",P(14),(255,180,100),True)
+        txt(d,(pad+P(12),pad+header_h+P(24 if focus_initializing else 5)),"SYNTHETIC TEST · NOT AI",P(14),(255,180,100),True)
     out=Image.alpha_composite(Image.fromarray(cv2.cvtColor(im,cv2.COLOR_BGR2RGB)).convert("RGBA"),hud).convert("RGB")
     return cv2.cvtColor(np.asarray(out),cv2.COLOR_RGB2BGR)

@@ -8,7 +8,7 @@ from .tracker import Track,Detection,make_detection,center,area,iou,pose_distanc
 @dataclass
 class BoxDetection:
     box: np.ndarray
-    confidence: float | None = None  # RTMLib YOLOX public API exposes boxes, not scores
+    confidence: float | None = None  # genuine detector score, when supplied
 
 @dataclass
 class BoxTrack:
@@ -31,8 +31,58 @@ def valid_boxes(raw,shape):
         if not np.isfinite(b).all():continue
         b[::2]=np.clip(b[::2],0,w);b[1::2]=np.clip(b[1::2],0,h)
         if b[2]-b[0]<12 or b[3]-b[1]<20:continue
-        out.append(BoxDetection(b))
+        score=float(row[4]) if len(row)>4 else None
+        if score is not None and (not np.isfinite(score) or not 0<=score<=1):continue
+        out.append(BoxDetection(b,score))
     return out
+
+def decode_yolox_scores(output,input_size,ratio,threshold=.40,nms_threshold=.45):
+    """Decode the pinned RTMLib HumanArt YOLOX output, retaining actual scores.
+
+    Nx5 is exported with embedded NMS: xyxy, confidence. Raw Nx6+ uses
+    objectness * person class score and a stride-8/16/32 YOLOX grid.
+    Unknown shapes fail explicitly, rather than inventing confidence.
+    """
+    a=np.asarray(output)
+    if a.ndim!=3 or a.shape[0]!=1 or a.shape[2]<5:
+        raise RuntimeError(f"Unsupported YOLOX output: {a.shape}")
+    if not np.isfinite(ratio) or ratio<=0:raise ValueError("Invalid resize ratio")
+    data=a[0]
+    if data.shape[1]==5:
+        boxes=data[:,:4]/ratio
+        scores=data[:,4]
+        raw=False
+    else:
+        h,w=input_size
+        cells=[];strides=[]
+        for stride in (8,16,32):
+            yy,xx=np.indices((h//stride,w//stride))
+            grid=np.stack((xx.ravel(),yy.ravel()),axis=1)
+            cells.append(grid);strides.append(np.full((len(grid),1),stride))
+        grid=np.concatenate(cells);stride=np.concatenate(strides)
+        if len(data)!=len(grid):raise RuntimeError(f"YOLOX raw grid mismatch: {a.shape}")
+        scores=data[:,4]*data[:,5]  # HumanArt person class (first class)
+        xy=(data[:,:2]+grid)*stride
+        with np.errstate(over="ignore",invalid="ignore"):
+            wh=np.exp(data[:,2:4])*stride
+        boxes=np.concatenate((xy-wh/2,xy+wh/2),axis=1)/ratio
+        raw=True
+    keep=np.isfinite(boxes).all(1)&np.isfinite(scores)&(scores>=threshold)&(scores<=1)
+    keep&=(boxes[:,2]>boxes[:,0])&(boxes[:,3]>boxes[:,1])
+    boxes=boxes[keep];scores=scores[keep]
+    if raw and len(boxes):
+        # Standalone single-class NMS avoids importing model runtime in tests.
+        order=np.argsort(-scores,kind="stable");chosen=[]
+        sizes=np.prod(boxes[:,2:]-boxes[:,:2],axis=1)
+        while len(order):
+            i=order[0];chosen.append(i)
+            other=order[1:]
+            overlap=np.maximum(0,np.minimum(boxes[i,2:],boxes[other,2:])-np.maximum(boxes[i,:2],boxes[other,:2]))
+            inter=np.prod(overlap,axis=1)
+            union=sizes[i]+sizes[other]-inter
+            order=other[inter/np.maximum(union,1e-8)<=nms_threshold]
+        boxes=boxes[chosen];scores=scores[chosen]
+    return np.column_stack((boxes,scores))
 
 class PersonBoxTracker:
     """Motion + overlap association on detector boxes, independent of pose.
@@ -131,16 +181,21 @@ def filter_pose(points,scores,box,threshold):
 
 class PersonFirstBackend:
     """Reuse pinned RTMLib YOLOX/RTMPose sessions, split detector from pose."""
-    def __init__(self,device,quality,threshold):
+    def __init__(self,device,quality,threshold,person_threshold=.40):
         from .backend import PoseBackend
         self._backend=PoseBackend(device,"rtmpose",quality,threshold)
         self.detector=self._backend.engine.det_model
         self.pose_model=self._backend.engine.pose_model
         self.providers=self._backend.providers
         self.threshold=threshold
+        self.person_threshold=person_threshold
 
     def detect(self,frame):
-        return valid_boxes(self.detector(frame),frame.shape)
+        image,ratio=self.detector.preprocess(frame)
+        outputs=self.detector.inference(image)
+        if not len(outputs):raise RuntimeError("Missing YOLOX detection output; check pinned model/runtime")
+        rows=decode_yolox_scores(outputs[0],self.detector.model_input_size,ratio,self.person_threshold,self.detector.nms_thr)
+        return valid_boxes(rows,frame.shape)
 
     def pose(self,frame,selected):
         if not selected:return {}  # RTMLib would otherwise run on the entire frame!
@@ -169,7 +224,7 @@ def synthetic_people(frame,idx,fps,dropouts):
         y=h*.49 if j<4 else h*.22
         p=(base-base.mean(axis=0))*factor+np.array([x,y])
         d=make_detection(p,np.ones(17))
-        b=BoxDetection(d.box.copy())
+        b=BoxDetection(d.box.copy(),.78+.03*j)
         pose=None if dropouts and ((j==1 and .45<=sec<.8) or 1.25<=sec<1.5) else d
         people.append((b,pose))
     return people

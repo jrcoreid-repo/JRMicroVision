@@ -66,3 +66,43 @@ class PersonFirstTest(unittest.TestCase):
         r=backend.pose(frame,[track(1,box(10)),track(4,box(200))]);self.assertEqual(set(r),{1,4});self.assertEqual(len(calls[0]),2)
         self.assertIsNone(filter_pose(np.full((17,2),1000),np.ones(17),box(10).box,.35))
         self.assertEqual(len(synthetic_people(frame,0,30,True)),6)
+
+class ForegroundSelectionTest(unittest.TestCase):
+    def test_embedded_nms_retains_scores_and_rescales(self):
+        from microvision.person_first import decode_yolox_scores
+        output=np.array([[[20,30,100,200,.82],[1,1,20,40,.25],[10,10,10,30,.9],[2,2,50,60,float("nan")]]])
+        rows=decode_yolox_scores(output,(640,640),.5,.4)
+        np.testing.assert_allclose(rows,[[40,60,200,400,.82]])
+        det=valid_boxes(rows,(500,500,3))[0]
+        self.assertAlmostEqual(det.confidence,.82)
+
+    def test_raw_yolox_objectness_class_score_and_nms(self):
+        from microvision.person_first import decode_yolox_scores
+        raw=np.zeros((1,21,6)) # 32x32: 16+4+1 cells
+        raw[0,0]=[2,2,np.log(2),np.log(2),.9,.8]
+        raw[0,1]=[1,2,np.log(2),np.log(2),.8,.8] # same box, lower confidence
+        raw[0,2]=[0,0,0,0,.4,.5] # confidence below cutoff
+        rows=decode_yolox_scores(raw,(32,32),1,.4)
+        np.testing.assert_allclose(rows,[[8,8,24,24,.72]])
+        self.assertRaises(RuntimeError,decode_yolox_scores,np.zeros((1,10,6)),(32,32),1)
+
+    def test_delayed_foreground_beats_early_background(self):
+        from microvision.focus import ForegroundFocusSelector
+        f=ForegroundFocusSelector(4,warmup_frames=10,recent_frames=3,min_hits=3)
+        bg=[track(i,BoxDetection(box(i*10,w=30,h=50).box,.98)) for i in range(1,5)]
+        fg=[track(i,BoxDetection(box(i*10,w=100,h=180).box,.60)) for i in range(5,9)]
+        for k in range(9):
+            self.assertEqual(f.update(bg+(fg if k>=5 else []),k),[])
+        result=f.update(bg+fg,9)
+        self.assertEqual([t.id for t in result],[5,6,7,8])
+        f.update(bg,10);self.assertEqual(f.slots,[5,6,7,8])
+
+    def test_conf_breaks_equal_area_and_recent_missing_reserves(self):
+        from microvision.focus import ForegroundFocusSelector
+        f=ForegroundFocusSelector(1,warmup_frames=4,recent_frames=2,min_hits=3)
+        a=track(1,BoxDetection(box(10).box,.9))
+        b=track(2,BoxDetection(box(200).box,.5))
+        for i in range(3):f.update([a,b],i)
+        self.assertEqual(f.update([b],3),[])
+        self.assertEqual(f.slots,[1])  # high-score person missing just at lock
+        self.assertEqual([t.id for t in f.update([a,b],4)],[1])
