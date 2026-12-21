@@ -1,0 +1,37 @@
+name: Prototype checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m compileall -q main.py src scripts tests
+      - run: python -m unittest discover -s tests -v
+      - run: bash -n scripts/setup_runpod.sh scripts/setup_cpu.sh
+      - run: python scripts/make_smoke_video.py
+      - run: python main.py --input data/synthetic_smoke.mp4 --smoke --max-seconds 2 --no-h264 --output outputs/ci_smoke
+      - name: Verify MP4 and benchmark
+        run: |
+          python - <<'PY'
+          import json, cv2
+          from pathlib import Path
+          root=Path("outputs/ci_smoke")
+          meta=json.loads((root/"benchmark.json").read_text())
+          assert meta["synthetic_smoke_test"] and meta["frames_processed"]==60
+          assert len(meta["source_sha256"])==64
+          assert (root/"tracks.csv").is_file() and (root/"frames.csv").is_file()
+          cap=cv2.VideoCapture(str(root/meta["video"]))
+          ok,frame=cap.read()
+          cap.release()
+          assert ok and frame.shape[:2]==(720,1280)
+          print("Verified synthetic-video pipeline.")
+          PY

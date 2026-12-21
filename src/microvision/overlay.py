@@ -63,7 +63,7 @@ def draw_track(im,t,th,scale,show_face=False):
     cv2.line(im,(tag_x,tag_y),(tag_x,tag_y+thx+10),col,thick)
     text(im,label,(tag_x+6,tag_y+thx+4),fs,col,thick)
 
-def draw_hud(frame, tracks, history, timestamp, fps_src, processing_fps, infer_ms, model, threshold, show_face=False):
+def draw_hud(frame, tracks, history, timestamp, fps_src, processing_fps, infer_ms, model, threshold, show_face=False, correlation=None, pairs=0):
     im=frame.copy()
     h,w=im.shape[:2]
     sc=max(.65,min(1.5,w/1280))
@@ -74,7 +74,7 @@ def draw_hud(frame, tracks, history, timestamp, fps_src, processing_fps, infer_m
     alpha_panel(im,0,0,w,bar_h,.80)
     cv2.line(im,(0,bar_h),(w,bar_h),COLORS[0],1)
     text(im,"JR-CORE / MICROVISION",(pad,round(23*sc)),.64*sc,WHITE, max(1,round(sc*1.6)))
-    text(im,f"v0.1  |  {model.upper()}  |  OBSERVATION ONLY",(pad,round(45*sc)),.36*sc,DIM)
+    text(im,f"v0.2  |  {model.upper()}  |  OBSERVATION ONLY",(pad,round(45*sc)),.36*sc,DIM)
     right=f"TRACKS {len(tracks):02d}   |   {processing_fps:.1f} FPS   |   {infer_ms:.0f} ms infer"
     fs=.44*sc
     tw=cv2.getTextSize(right,FONT,fs,1)[0][0]
@@ -94,6 +94,10 @@ def draw_hud(frame, tracks, history, timestamp, fps_src, processing_fps, infer_m
     current=history[-1] if history else None
     summary="N/A" if current is None else f"{current:.2f} rel/s"
     text(im,summary,(x0+pad,y0+round(37*sc)),.38*sc,COLORS[0])
+    corr_label="CORR N/A" if correlation is None else f"CORR {correlation:+.2f} ({pairs} pairs)"
+    corr_scale=.34*sc
+    corr_width=cv2.getTextSize(corr_label,FONT,corr_scale,1)[0][0]
+    text(im,corr_label,(x0+pw-pad-corr_width,y0+round(37*sc)),corr_scale,DIM)
     graph_x=x0+pad
     graph_y=y0+round(51*sc)
     graph_w=pw-2*pad

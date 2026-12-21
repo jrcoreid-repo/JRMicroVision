@@ -12,6 +12,7 @@ python -m pip install -r requirements.txt 'onnxruntime-gpu[cuda,cudnn]>=1.21,<2'
 python -m pip install --no-deps rtmlib==0.0.16
 python - <<'PY'
 import cv2, numpy, scipy, onnxruntime as ort
+ort.disable_telemetry_events()
 if hasattr(ort, 'preload_dlls'):
     ort.preload_dlls(directory="")
 print("ONNX providers:", ort.get_available_providers())

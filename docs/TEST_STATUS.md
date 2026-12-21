@@ -1,11 +1,11 @@
-# Validation status — v0.1.0
+# Validation status — v0.2.0
 
-Initial local checks completed:
-- Python sources compiled successfully.
-- Six tracker/motion unit tests passed (persistence, reordered detections, expiry, short occlusion, absent keypoints, motion).
-- Shell setup scripts passed Bash syntax checks.
-- Installed RTMLib 0.0.16 and CPU ONNX Runtime imports, and verified Body/Wholebody interfaces.
-- Synthetic input at 1280 × 720, 30 FPS: annotated 60-frame H.264 MP4 produced and probed successfully; track CSV, frame CSV and benchmark JSON generated.
-- Rendered frame inspected for HUD/skeleton visibility.
+Local validation:
+- Python sources compile.
+- Ten tracker/motion/correlation unit tests pass.
+- Setup scripts pass Bash syntax checks.
+- RTMLib 0.0.16 Body/Wholebody interfaces inspected.
+- Synthetic 1280 × 720, 30 FPS, 60-frame MP4 produced; CSV and benchmark JSON verified.
+- No model inference, CUDA session, or video of actual students verified in v0.2.0. Earlier real inference was not completed. Platform-specific ONNX Runtime telemetry opt-out is implemented but not independently network-audited.
 
-A synthetic test does not validate accuracy, CUDA performance, real camera latency, or tracking stability on actual classroom footage. The first RunPod test remains pending.
+Synthetic tests are not AI benchmark evidence. First RunPod preflight with synthetic pixels, then authorized classroom-video experiment, remain pending.

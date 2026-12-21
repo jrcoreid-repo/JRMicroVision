@@ -1,5 +1,8 @@
 import argparse
 import csv
+import hashlib
+import platform
+from importlib.metadata import version, PackageNotFoundError
 import json
 import math
 import shutil
@@ -18,10 +21,11 @@ def args_parser():
     p.add_argument("--output",default=None,help="New output directory (must not exist)")
     p.add_argument("--config",default=str(ROOT/"configs/default.json"))
     p.add_argument("--device",choices=["cpu","cuda"])
-    p.add_argument("--model",choices=["rtmo","wholebody"])
+    p.add_argument("--model",choices=["rtmo","rtmpose","wholebody"])
     p.add_argument("--quality",choices=["lightweight","balanced","performance"])
     p.add_argument("--max-seconds",type=float,default=None,help="Limit clip length for affordable experiments")
     p.add_argument("--fps",type=float,default=None,help="Override source FPS only when necessary")
+    p.add_argument("--show-face-landmarks", action=argparse.BooleanOptionalAction, default=None, help="Draw visible facial points only with wholebody; never identifies faces")
     p.add_argument("--no-h264",action="store_true",help="Skip optional final H.264 conversion")
     p.add_argument("--smoke",action="store_true",help="Test rendering and CSV using synthetic keypoints, not AI predictions")
     return p
@@ -45,11 +49,16 @@ def main():
     args=args_parser().parse_args()
     import cv2
     from .tracker import Tracker
+    from .metrics import MotionCorrelation
     from .overlay import draw_hud
     cfg=json.loads(Path(args.config).read_text())
     for name in ("device","model","quality"):
         if getattr(args,name):
             cfg[name]=getattr(args,name)
+    if args.show_face_landmarks is not None:
+        cfg["show_face_landmarks"]=args.show_face_landmarks
+    if cfg["model"]!="wholebody":
+        cfg["show_face_landmarks"]=False
     if args.max_seconds is not None and args.max_seconds<=0:
         raise SystemExit("--max-seconds must be positive")
     source=Path(args.input).expanduser().resolve()
@@ -58,6 +67,11 @@ def main():
     out=Path(args.output or f"outputs/run_{time.strftime('%Y%m%d_%H%M%S')}").resolve()
     if out.exists():
         raise SystemExit(f"Output already exists: {out}. Choose a new path.")
+    # Hashing happens before timed inference and is kept local for provenance.
+    sha256=hashlib.sha256()
+    with source.open("rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""):
+            sha256.update(chunk)
     cap=cv2.VideoCapture(str(source))
     if not cap.isOpened():
         raise SystemExit("OpenCV cannot decode input video")
@@ -81,6 +95,7 @@ def main():
         print("SMOKE TEST ONLY: synthetic keypoints")
     tracker=Tracker(max_missing=max(1,round(fps*cfg["max_missing_seconds"])))
     history=deque(maxlen=max(2,round(fps*cfg["history_seconds"])))
+    correlation=MotionCorrelation(fps,seconds=3.0,min_seconds=.75,compute_stride=max(1,round(fps/5)))
     # OpenCV may use odd canvas dimensions incorrectly; pad 1px, no scaling.
     ow,oh=w+(w%2),h+(h%2)
     out.mkdir(parents=True,exist_ok=False)
@@ -102,7 +117,7 @@ def main():
             tc=csv.writer(tf)
             fc=csv.writer(ff)
             tc.writerow(["frame","video_seconds","track_id","keypoint_mean_confidence","visible_body_keypoints","relative_pose_motion_per_s","visible_face_landmarks"])
-            fc.writerow(["frame","video_seconds","active_tracks","group_pose_motion_per_s","inference_ms","previous_processing_fps"])
+            fc.writerow(["frame","video_seconds","active_tracks","group_pose_motion_per_s","inference_ms","previous_processing_fps","motion_correlation","correlation_pairs"])
             while ok and (limit is None or idx<limit):
                 timestamp=idx/fps
                 t0=time.perf_counter()
@@ -112,9 +127,10 @@ def main():
                 motions=[t.motion for t in active if t.motion is not None and math.isfinite(t.motion)]
                 group=float(np.median(motions)) if motions else None
                 history.append(group)
+                corr,pairs=correlation.update(idx,active)
                 process_fps=float(1/np.mean(loop_times[-30:])) if loop_times else 0.0
                 rendered=draw_hud(frame,active,history,timestamp,fps,process_fps,infer_ms,
-                                  "SMOKE" if args.smoke else cfg["model"],cfg["keypoint_threshold"],cfg["show_face_landmarks"])
+                                  "SMOKE" if args.smoke else cfg["model"],cfg["keypoint_threshold"],cfg["show_face_landmarks"],corr,pairs)
                 if args.smoke:
                     cv2.putText(rendered,"SYNTHETIC TEST - NOT AI",(20,max(85,h-30)),cv2.FONT_HERSHEY_SIMPLEX,.7,(20,20,250),2)
                 if ow!=w or oh!=h:
@@ -127,7 +143,7 @@ def main():
                     tc.writerow([idx,f"{timestamp:.4f}",track.id,f"{d.confidence:.4f}",visible,
                                  "" if track.motion is None else f"{track.motion:.5f}","" if face is None else face])
                 fc.writerow([idx,f"{timestamp:.4f}",len(active),"" if group is None else f"{group:.5f}",
-                             f"{infer_ms:.3f}",f"{process_fps:.2f}"])
+                             f"{infer_ms:.3f}",f"{process_fps:.2f}","" if corr is None else f"{corr:.5f}",pairs])
                 inference_times.append(infer_ms)
                 motion_values.append(group)
                 face_counts.append(len(active))
@@ -162,7 +178,12 @@ def main():
     else:
         final_video=intermediate
     perf=idx/wall
+    packages={}
+    for pkg in ("rtmlib","onnxruntime","onnxruntime-gpu","numpy","scipy","opencv-contrib-python-headless"):
+        try: packages[pkg]=version(pkg)
+        except PackageNotFoundError: pass
     summary={"version":__version__,"synthetic_smoke_test":args.smoke,"source_file":source.name,
+             "source_sha256":sha256.hexdigest(),"python_version":platform.python_version(),"packages":packages,
              "source_resolution":[w,h],"source_fps":fps,"frames_processed":idx,
              "processed_video_seconds":idx/fps,"processing_wall_seconds":wall,
              "processing_fps":perf,"throughput_realtime_factor":perf/fps,

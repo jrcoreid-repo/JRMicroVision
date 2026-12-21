@@ -1,0 +1,9 @@
+{
+  "model": "rtmpose",
+  "quality": "balanced",
+  "device": "cuda",
+  "keypoint_threshold": 0.35,
+  "max_missing_seconds": 0.8,
+  "history_seconds": 8,
+  "show_face_landmarks": false
+}

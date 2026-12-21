@@ -12,6 +12,8 @@ Use the same authorized clip for all model comparisons. Record source resolution
 - Verify temporal ID continuity manually on occlusions/crossings. For a labeled sequence, record ID switches, fragmentation, misses, false positives and keypoint quality. Do not report precision/recall without labeled data.
 - Sparse or missing motion data remain blank/NA, not zero. Relative pose motion is a geometric proxy; calibration and robustness studies are pending.
 - Optional whole-body mode reports visible face landmark count as a technical visibility indicator only.
+- Motion correlation is the median pairwise Pearson r between aligned relative pose-motion trajectories in a three-second rolling window. Require at least 0.75 s of paired samples; constant or insufficient traces are excluded. Recomputed around 5 Hz and on active ID changes; CSV repeats the latest value between updates. This proxy is not proof of synchronized actions, emotion, or attention.
+- Each benchmark stores source SHA-256 and package versions locally for reproducibility; do not publicly release these records without reviewing research-data restrictions.
 
 Example table (fill after real runs):
 
