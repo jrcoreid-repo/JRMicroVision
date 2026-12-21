@@ -181,7 +181,7 @@ def filter_pose(points,scores,box,threshold):
 
 class PersonFirstBackend:
     """Reuse pinned RTMLib YOLOX/RTMPose sessions, split detector from pose."""
-    def __init__(self,device,quality,threshold,person_threshold=.40):
+    def __init__(self,device,quality,threshold,person_threshold=.40,workers=None):
         from .backend import PoseBackend
         self._backend=PoseBackend(device,"rtmpose",quality,threshold)
         self.detector=self._backend.engine.det_model
@@ -189,6 +189,7 @@ class PersonFirstBackend:
         self.providers=self._backend.providers
         self.threshold=threshold
         self.person_threshold=person_threshold
+        self.workers=workers
 
     def detect(self,frame):
         image,ratio=self.detector.preprocess(frame)
@@ -200,7 +201,8 @@ class PersonFirstBackend:
     def pose(self,frame,selected):
         if not selected:return {}  # RTMLib would otherwise run on the entire frame!
         boxes=[t.detection.box.tolist() for t in selected]
-        points,scores=self.pose_model(frame,bboxes=boxes)
+        workers=getattr(self,"workers",None)
+        points,scores=workers.infer(self.pose_model,frame,boxes) if workers else self.pose_model(frame,bboxes=boxes)
         p,s=np.asarray(points),np.asarray(scores)
         if p.shape!=(len(selected),17,2) or s.shape!=(len(selected),17):
             raise RuntimeError(f"Unexpected selected pose output: {p.shape}, {s.shape}")
@@ -211,7 +213,9 @@ class PersonFirstBackend:
         self.detect(frame)
         h,w=frame.shape[:2]
         b=BoxTrack(1,BoxDetection(np.array([w*.3,h*.2,w*.7,h*.8])),0,np.zeros(2))
-        self.pose(frame,[b])
+        n=getattr(getattr(self,"workers",None),"workers",1)
+        selected=[BoxTrack(i+1,b.detection,0,np.zeros(2)) for i in range(n)]
+        self.pose(frame,selected)
 
 def synthetic_people(frame,idx,fps,dropouts):
     from .cli import synthetic_detections

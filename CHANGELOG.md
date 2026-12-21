@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0
+- Optional 1–4 concurrent per-crop workers for person-first pose and per-slot face stages; each YuNet worker has its own detector, model weights/session shared.
+- Optional bounded asynchronous video writing, cached HUD text rasterization, and separate median/p95 stage-wall-time profiling. No intentional frame skips, model changes or slot changes.
+- 55 local unit tests passed; synthetic 60-frame video fully decodes and slot observations match v0.8.1. Real CUDA throughput and model-level equivalence pending.
+
 ## 0.8.1
 - Preserve actual YOLOX detector scores from embedded-NMS or raw model outputs; configurable confidence filter, default 0.40.
 - Person-first locks slots after a one-second observation window using median area weighted by square-root confidence and temporal coverage; brief loss at selection can still reserve a slot.

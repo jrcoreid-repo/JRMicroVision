@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import hashlib
 import math
+import threading
+import time
 import cv2
 import numpy as np
 
@@ -121,7 +123,7 @@ def estimate_angles(points,frame_shape):
 
 class FaceBackend:
     """YuNet on CPU; RTMPose-Face on requested ONNX Runtime device."""
-    def __init__(self,device,quality="performance",min_face_px=28,threshold=.45,detector_path=YUNET_PATH,detector_threshold=.75,hint_frames=0):
+    def __init__(self,device,quality="performance",min_face_px=28,threshold=.45,detector_path=YUNET_PATH,detector_threshold=.75,hint_frames=0,workers=None):
         import onnxruntime as ort
         if not hasattr(ort,"disable_telemetry_events"):
             raise RuntimeError("ORT telemetry opt-out unavailable")
@@ -130,6 +132,11 @@ class FaceBackend:
         if not path.is_file():
             raise FileNotFoundError(f"YuNet model missing: {path}. Run python scripts/setup_face.py.")
         self.det=cv2.FaceDetectorYN.create(str(path),"",(320,320),detector_threshold,.3,20)
+        self.workers=workers
+        self._detector_args=(str(path),"",(320,320),detector_threshold,.3,20)
+        self._worker_local=threading.local()
+        self.last_detection_ms=0.
+        self.last_landmark_ms=0.
         self.hint_frames=max(0,hint_frames)
         self.hints={}
         from rtmlib import RTMPose
@@ -146,15 +153,26 @@ class FaceBackend:
         self.min_face_px=min_face_px
         self.detector_sha256=hashlib.sha256(path.read_bytes()).hexdigest()
 
+    def _det_for_worker(self):
+        if getattr(getattr(self,"workers",None),"workers",1)==1:return self.det
+        local=self._worker_local
+        if not hasattr(local,"det"):local.det=cv2.FaceDetectorYN.create(*self._detector_args)
+        return local.det
+
     def preflight(self):
         image=np.zeros((320,320,3),np.uint8)
-        self.det.detect(image)
-        p,s=self.model(image,[[40,40,280,280]])
-        if np.asarray(p).shape!=(1,106,2) or np.asarray(s).shape!=(1,106):
+        workers=getattr(self,"workers",None)
+        n=workers.workers if workers else 1
+        if workers:workers.map(lambda _:self._det_for_worker().detect(image),range(n))
+        else:self.det.detect(image)
+        boxes=[[40,40,280,280] for _ in range(n)]
+        p,s=workers.infer(self.model,image,boxes) if workers else self.model(image,boxes)
+        if np.asarray(p).shape!=(n,106,2) or np.asarray(s).shape!=(n,106):
             raise RuntimeError(f"Unexpected face landmark output: {np.asarray(p).shape}, {np.asarray(s).shape}")
 
     def infer(self,frame,tracks,body_threshold,frame_index=None,person_first=False):
-        candidates=[]
+        start=time.perf_counter()
+        workers=getattr(self,"workers",None)
         active_ids={t.id for t in tracks}
         # A very short previous spatial ROI is a detector search hint only,
         # not a face match or a carried-forward observation.
@@ -163,7 +181,7 @@ class FaceBackend:
         else:
             self.hints={}
         by_id={t.id:t for t in tracks}
-        for t in tracks:
+        def find_candidate(t):
             data=head_roi(t,frame.shape,body_threshold)
             if data is None and t.id in self.hints:
                 from .tracker import common_displacement
@@ -175,12 +193,12 @@ class FaceBackend:
                     roi=clip_box((anchor[0]-side,anchor[1]-side,anchor[0]+side,anchor[1]+side),frame.shape[1],frame.shape[0])
                     if roi is not None:data=(roi,anchor)
             if data is None and person_first:data=person_box_head_roi(t,frame.shape)
-            if data is None:continue
+            if data is None:return None
             roi,anchor=data
             x1,y1,x2,y2=roi
             crop=cv2.resize(frame[y1:y2,x1:x2],(320,320))
-            _,rows=self.det.detect(crop)
-            if rows is None:continue
+            _,rows=self._det_for_worker().detect(crop)
+            if rows is None:return None
             options=[c for r in rows if (c:=candidate_from_yunet(r,roi,anchor,self.min_face_px,frame.shape)) is not None]
             if person_first:
                 # Require a candidate inside the current person's detector box.
@@ -188,14 +206,25 @@ class FaceBackend:
                 xy=lambda c:((c[1][0]+c[1][2])/2,(c[1][1]+c[1][3])/2)
                 options=[c for c in options if b[0]<=xy(c)[0]<=b[2] and b[1]<=xy(c)[1]<=b[3]]
             options.sort(key=lambda c:c[0])
-            if not options or (len(options)>1 and options[1][0]-options[0][0]<.10):continue
-            candidates.append((options[0],t.id))
-        result={};used=[]
+            if not options or (len(options)>1 and options[1][0]-options[0][0]<.10):return None
+            return options[0],t.id
+        candidates=[c for c in (workers.map(find_candidate,tracks) if workers else map(find_candidate,tracks)) if c is not None]
+        self.last_detection_ms=(time.perf_counter()-start)*1000
+        landmark_start=time.perf_counter()
+        result={};used=[];accepted=[]
         # Do not assign a single face to multiple overlapping body tracks.
         for (cost,box,p5,det_score),id_ in sorted(candidates,key=lambda c:c[0][0]):
             if any(box_iou(box,b)>.45 for b in used):continue
-            pts,scores=self.model(frame,[list(box)])
-            pts=np.asarray(pts)[0];scores=np.asarray(scores)[0]
+            accepted.append(((cost,box,p5,det_score),id_));used.append(box)
+        if accepted and workers:
+            p,s=workers.infer(self.model,frame,[list(c[0][1]) for c in accepted])
+            if np.asarray(p).shape!=(len(accepted),106,2) or np.asarray(s).shape!=(len(accepted),106):
+                raise RuntimeError("Unexpected face landmark shape")
+        for i,((cost,box,p5,det_score),id_) in enumerate(accepted):
+            if workers:pts,scores=np.asarray(p)[i],np.asarray(s)[i]
+            else:
+                pts,scores=self.model(frame,[list(box)])
+                pts=np.asarray(pts)[0];scores=np.asarray(scores)[0]
             if pts.shape!=(106,2) or scores.shape!=(106,):
                 raise RuntimeError("Unexpected face landmark shape")
             x1,y1,x2,y2=box; margin=.20*max(x2-x1,y2-y1)
@@ -206,9 +235,9 @@ class FaceBackend:
             count=int(valid.sum())
             yaw,pitch,roll=estimate_angles(p5,frame.shape) if count>=40 else (None,None,None)
             result[id_]=FaceObservation(box,pts,clean,det_score,count,yaw,pitch,roll)
-            used.append(box)
             if frame_index is not None and getattr(self,"hint_frames",0) and count>=20:
                 self.hints[id_]=(frame_index,box,by_id[id_].detection)
+        self.last_landmark_ms=(time.perf_counter()-landmark_start)*1000
         return result
 
 def synthetic_faces(frame,tracks,idx,person_first=False):

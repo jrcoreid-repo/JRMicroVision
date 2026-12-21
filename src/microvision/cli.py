@@ -24,6 +24,9 @@ def args_parser():
     p.add_argument("--pipeline",choices=["pose-first","person-first"],default=None,help="Choose pose-first or track person detector boxes before selected pose/face crops")
     p.add_argument("--model",choices=["rtmo","rtmpose","wholebody"])
     p.add_argument("--quality",choices=["lightweight","balanced","performance"])
+    p.add_argument("--parallel-workers",type=int,default=None,help="1–4 concurrent selected-crop tasks; experimental CUDA submission")
+    p.add_argument("--async-write",action=argparse.BooleanOptionalAction,default=None,help="Encode frames on a bounded background queue; never skip frames")
+    p.add_argument("--opencv-threads",type=int,default=None,help="OpenCV internal threads (default 1 with parallel workers)")
     p.add_argument("--max-seconds",type=float,default=None,help="Limit clip length for affordable experiments")
     p.add_argument("--fps",type=float,default=None,help="Override source FPS only when necessary")
     p.add_argument("--max-subjects",type=int,default=None,help="Limit focused tracks; 0 = all tracks")
@@ -99,6 +102,21 @@ def main():
     if person_first:
         if args.model and args.model!="rtmpose":raise SystemExit("person-first requires --model rtmpose")
         cfg["model"]="rtmpose"
+    cfg.setdefault("parallel_workers",1)
+    cfg.setdefault("async_write",False)
+    cfg.setdefault("opencv_threads",None)
+    for name in ("parallel_workers","async_write","opencv_threads"):
+        if getattr(args,name) is not None:cfg[name]=getattr(args,name)
+    if not isinstance(cfg["parallel_workers"],int) or not 1<=cfg["parallel_workers"]<=4:
+        raise SystemExit("--parallel-workers must be 1–4")
+    if cfg["opencv_threads"] is None and cfg["parallel_workers"]>1:cfg["opencv_threads"]=1
+    if cfg["opencv_threads"] is not None:
+        if not isinstance(cfg["opencv_threads"],int) or not 1<=cfg["opencv_threads"]<=32:
+            raise SystemExit("--opencv-threads must be 1–32")
+        cv2.setNumThreads(cfg["opencv_threads"])
+    print(f"Crop workers: {cfg['parallel_workers']} | OpenCV threads: {cv2.getNumThreads()} | async writer: {cfg['async_write']}")
+    from .parallel import CropWorkers,OrderedVideoWriter
+    workers=CropWorkers(cfg["parallel_workers"])
     cfg.setdefault("person_conf",.40)
     cfg.setdefault("focus_init_seconds",1.0)
     cfg.setdefault("show_person_candidates",False)
@@ -179,7 +197,7 @@ def main():
         from .backend import PoseBackend
         print(f"Loading model: {cfg['model']} [{cfg['quality']}] on {cfg['device']}")
         if person_first:
-            engine=PersonFirstBackend(cfg["device"],cfg["quality"],float(cfg["keypoint_threshold"]),cfg["person_conf"])
+            engine=PersonFirstBackend(cfg["device"],cfg["quality"],float(cfg["keypoint_threshold"]),cfg["person_conf"],workers=workers)
             print("Person-first detector / pose preflight on blank pixels (excluded from timing)")
             engine.preflight(np.zeros_like(frame))
         else:
@@ -194,7 +212,7 @@ def main():
         from .face import FaceBackend,synthetic_faces
         if not args.smoke:
             face_engine=FaceBackend(cfg["device"],cfg["face_quality"],cfg["min_face_px"],cfg["face_threshold"],
-                                    detector_threshold=cfg["face_det_threshold"],hint_frames=round(.25*fps) if cfg["stable"] else 0)
+                                    detector_threshold=cfg["face_det_threshold"],hint_frames=round(.25*fps) if cfg["stable"] else 0,workers=workers)
             print("Face landmark preflight with blank pixels (excluded from timing)")
             face_engine.preflight()
             print("Face model providers:",face_engine.providers)
@@ -223,11 +241,13 @@ def main():
     if not writer.isOpened():
         cap.release()
         raise SystemExit("Could not initialize MP4 video writer")
+    if cfg["async_write"]:writer=OrderedVideoWriter(writer,depth=4)
     limit=max(1,int(args.max_seconds*fps)) if args.max_seconds else None
     idx=0
     loop_times=[]
     inference_times=[]
     face_times=[]
+    stage_profiles=[]
     person_detector_times=[]
     selected_pose_times=[]
     selected_person_counts=[]
@@ -260,6 +280,7 @@ def main():
                 timestamp=idx/fps
                 t0=time.perf_counter()
                 det_ms=None;pose_ms=None;person_active=None;person_candidates=None
+                face_detection_ms=None;face_landmark_ms=None
                 if person_first:
                     fake=synthetic_people(frame,idx,fps,args.smoke_dropouts) if args.smoke else None
                     detected=[d for d,_ in fake if d.confidence>=cfg["person_conf"]] if args.smoke else engine.detect(frame)
@@ -277,6 +298,7 @@ def main():
                             "" if id_ not in focus.scores else f"{focus.scores[id_]:.2f}","unmatched" if id_ is None else "matched"])
                         if slot is None:person_candidates.append((d,id_))
                     p0=time.perf_counter()
+                    tracking_ms=(p0-t0)*1000-det_ms
                     pred=synthetic_selected_poses(person_active,fake) if args.smoke else engine.pose(frame,person_active)
                     pose_ms=(time.perf_counter()-p0)*1000
                     active,analysis_tracks=assembler.assemble(idx,fps,person_active,pred)
@@ -291,6 +313,7 @@ def main():
                     active=focus.update(all_tracks,idx)
                     analysis_tracks=active
                     observed_ids.update(t.id for t in active)
+                    tracking_ms=(time.perf_counter()-t0)*1000-infer_ms
                 ambiguous_total+=getattr(tracker,"ambiguous_detections",0)
                 faces={}
                 face_stage_ms=None
@@ -300,8 +323,12 @@ def main():
                     tf0=time.perf_counter()
                     faces=synthetic_faces(frame,selected_for_face,idx,person_first=person_first) if args.smoke else face_engine.infer(frame,selected_for_face,cfg["keypoint_threshold"],frame_index=idx,person_first=person_first)
                     face_stage_ms=(time.perf_counter()-tf0)*1000
+                    if not args.smoke:
+                        face_detection_ms=face_engine.last_detection_ms
+                        face_landmark_ms=face_engine.last_landmark_ms
                     face_times.append(face_stage_ms)
                     face_counts.append(len(faces))
+                analysis_start=time.perf_counter()
                 if activity:activity.update(idx,faces,focus.slots[:4])
                 changes=activity.values if activity else {}
                 change_reasons=activity.reasons if activity else {}
@@ -335,12 +362,18 @@ def main():
                            for id_,f in faces.items()} if cfg["show_head"] else {}
                 individual.update(idx,active,heads,cfg["keypoint_threshold"])
                 process_fps=float(1/np.mean(loop_times[-30:])) if loop_times else 0.0
+                overlay_start=time.perf_counter()
+                analysis_ms=(overlay_start-analysis_start)*1000
                 rendered=draw_hud(frame,active,individual,timestamp,fps,process_fps,infer_ms,
                                   "SMOKE" if args.smoke else cfg["model"],cfg["keypoint_threshold"],
                                   cfg["show_face_landmarks"],heads,len(detected),cfg["max_subjects"],sampler.latest(),slot_ids=focus.slots,faces=faces,face_mode=cfg["face"],face_ms=face_stage_ms,quality=cfg["quality"],render_tracks=render_tracks,render_faces=render_faces,visual=visual,activity=activity,person_tracks=person_active,person_detect_ms=det_ms,selected_pose_ms=pose_ms,person_candidates=person_candidates if cfg["show_person_candidates"] else None,focus_initializing=person_first and focus.initializing)
                 if ow!=w or oh!=h:
                     rendered=cv2.copyMakeBorder(rendered,0,oh-h,0,ow-w,cv2.BORDER_CONSTANT,value=(0,0,0))
+                writer_start=time.perf_counter()
+                overlay_ms=(writer_start-overlay_start)*1000
                 writer.write(rendered)
+                tail_start=time.perf_counter()
+                writer_submit_ms=(tail_start-writer_start)*1000
                 for track in analysis_tracks:
                     pose_observed=track.id in active_ids
                     d=track.detection
@@ -364,6 +397,8 @@ def main():
                 inference_times.append(infer_ms)
                 focus_counts.append(len(active))
                 detected_counts.append(len(detected))
+                read_start=time.perf_counter()
+                csv_tail_ms=(read_start-tail_start)*1000
                 idx+=1
                 if limit is not None and idx>=limit:
                     ok=False
@@ -372,16 +407,33 @@ def main():
                 end=time.perf_counter()
                 elapsed=max(end-last_tick,1e-9)
                 loop_times.append(elapsed)
+                stage_profiles.append(dict(frame=idx-1,person_detector_ms=det_ms,selected_pose_ms=pose_ms,
+                    body_backend_ms=infer_ms,tracking_ms=tracking_ms,face_stage_ms=face_stage_ms,
+                    face_detection_ms=face_detection_ms,face_landmark_ms=face_landmark_ms,analysis_ms=analysis_ms,
+                    overlay_ms=overlay_ms,writer_submit_ms=writer_submit_ms,csv_tail_ms=csv_tail_ms,
+                    decode_next_ms=(end-read_start)*1000,loop_ms=elapsed*1000))
                 last_tick=end
                 if idx%max(1,round(fps*2))==0:
                     print(f"Frame {idx} | focus {len(active)}/{len(all_tracks)} | processing {idx/max(end-wall_start,1e-9):.1f} FPS",flush=True)
     finally:
         cap.release()
-        writer.release()
-        wall=max(time.perf_counter()-wall_start,1e-9)
-        sampler.close()
+        try:
+            writer.release()  # async queue must fully drain before throughput is reported
+        finally:
+            wall=max(time.perf_counter()-wall_start,1e-9)
+            workers.close()
+            sampler.close()
     if idx==0:
         raise SystemExit("No frames processed")
+    if cfg["async_write"] and len(writer.encode_ms)!=idx:
+        raise RuntimeError(f"Expected {idx} encoded frames; writer completed {len(writer.encode_ms)}")
+    with (out/"profile.csv").open("w",newline="") as handle:
+        profile_writer=csv.DictWriter(handle,fieldnames=list(stage_profiles[0]))
+        profile_writer.writeheader();profile_writer.writerows(stage_profiles)
+    def stage_stats(values):
+        return {"median_ms":float(np.median(values)),"p95_ms":float(np.percentile(values,95))} if len(values) else None
+    stages={key:stage_stats([row[key] for row in stage_profiles if row[key] is not None]) for key in stage_profiles[0] if key!="frame"}
+    stages["writer_encode_ms"]=stage_stats(writer.encode_ms) if cfg["async_write"] else stages["writer_submit_ms"]
     with (out/"telemetry.csv").open("w",newline="") as handle:
         writer_csv=csv.DictWriter(handle,fieldnames=TELEMETRY_FIELDS)
         writer_csv.writeheader()
@@ -412,7 +464,8 @@ def main():
              "source_sha256":sha256.hexdigest(),"python_version":platform.python_version(),"packages":packages,
              "source_resolution":[w,h],"source_fps":fps,"frames_processed":idx,
              "processed_video_seconds":idx/fps,"processing_wall_seconds":wall,
-             "processing_fps":perf,"throughput_realtime_factor":perf/fps,
+             "processing_fps":perf,"stage_profile":stages,
+             "profiling_note":"Stage wall times; body_backend includes detector and selected pose, face_stage includes sub-stages; do not sum nested stages. Async writer submission includes backpressure, actual encoding is separate. Loop throughput includes final queue drain.","throughput_realtime_factor":perf/fps,
              "inference_ms_median":float(np.median(inference_times)),
              "inference_ms_p95":float(np.percentile(inference_times,95)),
              "person_detection_ms_median":float(np.median(person_detector_times)) if person_detector_times else None,

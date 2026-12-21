@@ -1,11 +1,11 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.8.1 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
+**Version:** 0.9.0 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.8
+## Implemented in v0.9
 
 - Optional person-first pipeline: track detector boxes for the full frame, lock up to four initially largest confirmed boxes, then estimate pose and face only for selected visible boxes.
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
@@ -99,6 +99,24 @@ A current person box keeps its ID visible even if pose estimation fails; face se
 For diagnosis, add `--show-person-candidates --person-conf 0.40 --focus-init-seconds 1.5`. Unselected detections appear in gray with track ID (or unmatched), confidence and image-area percentage; selected IDs show confidence on their tag. `persons.csv` records post-detector boxes, confidence, area, association and selection, not ground truth. If a foreground person has a gray box, investigate ranking/association; if there is no box, investigate detector recall, occlusion or upstream NMS. Lowering the confidence threshold may help raw detections but can admit false positives and cannot recover boxes already suppressed by embedded NMS. The initial observation window delays pose/face processing; it is not a change to the source frame rate.
 
 This mode is not guaranteed to prevent ID switches or increase FPS. It adds a full-frame detection stage but only runs pose for up to four selected people; test the same authorized clip against the unchanged RTMO-L pose-first baseline. First use may download YOLOX-X / RTMPose-X models; there are no new pip dependencies. Actual detector recall, attribution, tracking continuity and CUDA performance are unvalidated. Use permission-cleared footage, not a public repository or public output share.
+
+### Parallel crop workers and performance profiling (v0.9)
+
+For a first controlled GPU comparison on the same authorized clip:
+
+```bash
+python main.py --input data/classroom.mp4 --pipeline person-first \
+  --quality performance --max-subjects 4 --person-conf 0.40 \
+  --focus-init-seconds 1.5 --stable --face --face-quality performance \
+  --facial-activity --parallel-workers 4 --async-write \
+  --output outputs/trial_v090_parallel
+```
+
+`--parallel-workers 4` concurrently submits up to four independent selected body or face crop tasks through a bounded thread pool. Python-side crop wrapper state is isolated; existing ONNX sessions and model weights are shared. Each CPU YuNet worker uses its own detector instance. Person detection, frame-to-frame tracking, candidate deduplication, facial geometry and slot updates remain ordered. GPU kernels may still serialize in the provider; this is not GPU-core pinning, true tensor batching, or a claimed CUDA speedup. Blank-pixel preflight exercises parallel crops; if the GPU/runtime fails, use `--parallel-workers 1`. OpenCV internal threads default to 1 with concurrent workers to reduce oversubscription; adjust `--opencv-threads 2` experimentally.
+
+`--async-write` uses a dedicated CPU encoding thread with a bounded four-frame queue and backpressure. It never drops or reorders frames; total processing throughput includes draining the queue. The source FPS and requested models are unchanged. Cached font masks reduce CPU HUD overhead while preserving layout. To compare, repeat the exact same settings with `--parallel-workers 1 --no-async-write` and a different output directory; for isolating worker effects set the same `--opencv-threads 1` on both.
+
+`profile.csv` and benchmark JSON `stage_profile` report median/p95 per-stage wall times: person detector, selected pose, tracking, face detector, face landmarks, analysis, overlay, writer submission/encoding and decoding. Parent stages include their substages and must not be summed together. Async encoding overlaps the loop. Actual RTX 5090 speed and output equivalence on real models are pending GPU validation; no new dependencies.
 
 ### Experimental face/head geometry on RTMO-L
 

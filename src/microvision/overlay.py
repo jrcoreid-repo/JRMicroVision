@@ -24,12 +24,28 @@ def font(size,bold=False):
     try:return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",size=size)
     except OSError:return ImageFont.load_default(size=size)
 
+@lru_cache(maxsize=4096)
+def text_mask(value,size,bold):
+    f=font(size,bold)
+    l,t,r,b=f.getbbox(value)
+    mask=Image.new("L",(max(1,r-l),max(1,b-t)),0)
+    ImageDraw.Draw(mask).text((-l,-t),value,font=f,fill=255)
+    return mask,l,t
+
+@lru_cache(maxsize=4096)
+def text_width(value,size,bold):
+    return font(size,bold).getlength(value)
+
 def txt(draw,pos,value,size,color=WHITE,bold=False):
-    draw.text(tuple(map(round,pos)),str(value),font=font(size,bold),fill=color+(255,) if len(color)==3 else color)
+    # Cache rasterized glyphs/labels rather than laying out identical text
+    # for every frame. Draw at the original glyph origin/anchor.
+    x,y=map(round,pos)
+    mask,l,t=text_mask(str(value),size,bold)
+    draw.bitmap((x+l,y+t),mask,fill=color+(255,) if len(color)==3 else color)
 
 def right_txt(draw,right,y,value,size,color=WHITE,bold=False):
     value=str(value)
-    width=font(size,bold).getlength(value)
+    width=text_width(value,size,bold)
     txt(draw,(right-width,y),value,size,color,bold)
 
 def panel(draw,box,rad=10,fill=PANEL):

@@ -57,7 +57,7 @@ jobs:
           assert ok and frame.shape[:2]==(720,1280)
           print("Verified synthetic-video pipeline.")
           PY
-      - run: python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --pipeline person-first --model rtmpose --quality performance --face --stable --facial-activity --show-person-candidates --max-seconds 2 --no-h264 --output outputs/ci_person_first
+      - run: python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --pipeline person-first --model rtmpose --quality performance --face --stable --facial-activity --show-person-candidates --parallel-workers 4 --async-write --max-seconds 2 --no-h264 --output outputs/ci_person_first
       - name: Verify person-first independent dropouts
         run: |
           python - <<'PY'
@@ -67,6 +67,10 @@ jobs:
           meta=json.loads((root/'benchmark.json').read_text())
           assert meta['synthetic_smoke_test'] and meta['frames_processed']==60
           assert meta['tracking_basis']=='person_detector_box' and meta['max_selected_person_tracks']==4
+          assert meta['config']['parallel_workers']==4 and meta['config']['async_write']
+          assert meta['stage_profile']['overlay_ms']['median_ms']>=0
+          assert meta['stage_profile']['writer_encode_ms']['median_ms']>=0
+          assert len(list(csv.DictReader((root/'profile.csv').open())))==60
           rows=list(csv.DictReader((root/'slots.csv').open()))
           assert len(rows)==240 and all(None not in r for r in rows)
           for i in range(29):
@@ -83,7 +87,13 @@ jobs:
           assert all(not r['keypoint_mean_confidence'] and not r['relative_pose_motion_per_s'] for r in tr if r['pose_status']=='missing')
           assert all(None not in r for r in tr)
           assert all(0<=r['person_observed_fraction_when_assigned']<=1 for r in meta['person_observation_coverage'])
-          cap=cv2.VideoCapture(str(root/meta['video']));ok,frame=cap.read();cap.release()
-          assert ok and frame.shape[:2]==(720,1280)
+          cap=cv2.VideoCapture(str(root/meta['video']));count=0
+          while True:
+              ok,frame=cap.read()
+              if not ok:break
+              assert frame.shape[:2]==(720,1280)
+              count+=1
+          cap.release()
+          assert count==60
           print('Verified independent synthetic person, pose and face observations.')
           PY
