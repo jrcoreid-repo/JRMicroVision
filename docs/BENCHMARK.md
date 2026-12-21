@@ -1,0 +1,22 @@
+# Benchmark & experiment protocol
+
+Use the same authorized clip for all model comparisons. Record source resolution, source frame rate, duration, camera motion, visibility and lighting. Report exact model family/quality, package versions, GPU and driver, VRAM, and CUDA provider. Preserve config and command.
+
+## Performance metrics
+
+- Processing throughput = processed frames / measured wall seconds, including read, inference, tracking, display drawing, CSV and intermediate MP4 writing.
+- Real-time factor = processing throughput / source FPS; ≥1 is the throughput target for offline evaluation, not validation of live acquisition latency.
+- Inference median and p95 measure elapsed backend call time; not pure kernel timing.
+- Warm-up first inference and final MP4 transcode excluded. The annotation FPS label uses a reciprocal of the trailing mean of the previous frame intervals. A displayed 0 precedes a valid sample.
+- Unique IDs assigned are tracker sessions, **not unique students**. Max tracks is concurrent detected track count, not verified attendance.
+- Verify temporal ID continuity manually on occlusions/crossings. For a labeled sequence, record ID switches, fragmentation, misses, false positives and keypoint quality. Do not report precision/recall without labeled data.
+- Sparse or missing motion data remain blank/NA, not zero. Relative pose motion is a geometric proxy; calibration and robustness studies are pending.
+- Optional whole-body mode reports visible face landmark count as a technical visibility indicator only.
+
+Example table (fill after real runs):
+
+| Run | GPU | Mode | Source FPS | Processing FPS | RT factor | Inference p95 ms | ID switches |
+|---|---|---|---:|---:|---:|---:|---:|
+| exp01 | TBD | RTMO balanced | TBD | TBD | TBD | TBD | TBD |
+
+Acceptance for PoC: video opens; skeletons and anonymous IDs visible; conditional missing values correct; FPS measured honestly; no unapproved data sharing; inspect quality across selected visible people.
