@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+- Added opt-in stable profile: torso-joint displacement and motion association, three-consecutive-frame confirmation, ambiguous-match abstention, locked slots and finite 1.6 s geometry retention.
+- Adaptive display-only smoothing of current pose and face landmarks; at most 0.25 s labeled visual holds by default. No carried-forward measurements, identity recognition or face matching.
+- Lower YuNet threshold in stable mode and short spatial hint for fresh face detection when body is detected but head keypoints are absent.
+- Export separate hold flags and ambiguous observations; keep actual data gaps.
+- 32 local unit tests and synthetic dropout render passed; crowded classroom identity continuity and GPU speed remain unvalidated.
+
 ## 0.5.0
 - Kept RTMO-L compatible; optional local YuNet + RTMPose-Face6 per-slot geometry.
 - Fresh face crops and landmark dots in both the slot cards and scene; approximate yaw/pitch and 2D roll, N/A on missed/weak geometry. No separate face images, identity matching or emotion inference.

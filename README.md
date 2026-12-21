@@ -1,11 +1,11 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.5.0 • **Status:** Research prototype; v0.5 experimental face geometry; GPU face performance and accuracy pending validation.
+**Version:** 0.6.0 • **Status:** Research prototype; v0.6 experimental temporal tracking; dynamic classroom accuracy and GPU performance pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.5
+## Implemented in v0.6
 
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
 - Geometric short-term tracking and anonymous per-clip IDs (not face recognition).
@@ -16,6 +16,7 @@ MicroVision analyzes a local classroom activity video and produces one annotated
 - Focus mode: at most four anonymous tracks at once, retaining selected IDs through a grace period. Focused tracks drive overlays and motion metrics.
 - Observable 2D head position and eye-line roll when the landmarks are visible; no emotion, gaze or 3D head pose inference.
 - Optional pose-linked face mode: YuNet face detection in selected head regions, RTMPose-Face6 106 landmarks, fresh per-slot face crops, approximate orientation. No face recognition or emotion classification.
+- Optional stable mode: torso-joint and motion association, conservative ambiguity rejection, three-frame confirmation, locked slots, bounded and explicitly labeled visual HOLD. No facial ReID.
 - Fixed display slots remain in place even when all poses disappear; missing observations are N/A with gaps in individual histories, never interpolated.
 - Transparent Inter-font HUD with color-linked ID chips, individual time-series cards and a compact local hardware telemetry strip.
 - GPU load, VRAM, power and temperature via NVML; process RSS and CPU core-equivalents via psutil; estimated measured-loop USD cost when an hourly rate is supplied.
@@ -65,7 +66,7 @@ python main.py --input data/classroom.mp4 --max-subjects 4 --quality balanced --
 python main.py --input data/classroom.mp4 --max-subjects 4 --lock-subjects --output outputs/focus_locked
 ```
 
-### Upgrade an existing RunPod environment to v0.5
+### Upgrade an existing RunPod environment to v0.6
 
 ```bash
 cd /workspace/JRMicroVision
@@ -93,6 +94,24 @@ Yaw and pitch are experimental generic-template PnP estimates from detector land
 For an entirely synthetic render without any model download:
 ```bash
 python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --face --max-seconds 2 --output outputs/smoke_face
+```
+
+### Dynamic classroom: opt-in stable tracking
+
+For the RTMO-L + Face6 baseline, use:
+
+```bash
+python main.py --input data/classroom_v2.mp4 --model rtmo --quality performance --face --face-quality performance --stable --max-subjects 4 --output outputs/trial_stable_001
+```
+
+The default (without --stable) remains the earlier geometric tracker. Stable mode uses corresponding torso joints when available, short motion prediction and conservative ambiguity rejection; ambiguous observations intentionally remain missing instead of forcing a match. The first four sufficiently confirmed tracks (three consecutive observations) occupy fixed locked slots. Missing track retention is 1.6 seconds, with a 2.0-second slot grace for unlocked mode. If an ID truly expires, a locked slot stays unavailable, rather than quietly changing students; restart or explicitly use `--no-lock-subjects` to permit replacement. This is finite, within-clip geometric tracking, not biometric recognition or a guarantee against identity switches.
+
+The display smooths small coordinate jitter; it can show the last observed skeleton (muted, HOLD) and an in-memory last face thumbnail (HOLD with age) for **at most 0.25 seconds** by default. A dashed LAST FACE box is not a fresh face detection. These do not modify pose-motion, head angles, current measurements, or original observation CSV values. Missing observations/graphs still use N/A/gaps. Longer occlusion cannot be solved by holding a box. Disable visual carry-over with `--visual-hold-seconds 0`. The option is capped at 0.5 seconds. Face detector confidence threshold is 0.70 in stable mode (versus 0.75 baseline); a short previous geometric ROI can guide fresh face detection if the current body is observed but head points are unavailable. Face geometry never establishes or recovers identity. For very small faces, experiment with `--min-face-px 24`, understanding that lower quality source pixels increase false/unstable results.
+
+Use the same authorized clip and manual track annotations to compare. `slots.csv` has explicit hold flags; `benchmark.json` counts display hold frames and ambiguous detection observations separately. Hold frames are not successful detections. A locked but missing slot is an honest gap, not a tracking success.
+
+```bash
+python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --face --stable --max-seconds 2 --output outputs/smoke_stable
 ```
 
 ### Quality comparison
@@ -170,7 +189,8 @@ For research involving children, obtain appropriate permissions, apply data mini
 - v0.3: focus selector and observable 2D head geometry (this repo); action labels with dataset validation remain pending.
 - v0.4: refined per-individual HUD and local hardware resource/cost profiling (this repo).
 - v0.4.1: persistent slot layout, explicit missing poses and per-slot coverage (this repo).
-- v0.5: optional pose-linked facial landmark and head-orientation prototype (this repo); controlled validation pending.
+- v0.5: optional pose-linked facial landmark and head-orientation prototype (this repo).
+- v0.6: opt-in temporal stability profile, bounded visual carry-over, and explicit dropout reporting (this repo); real-footage validation pending.
 - v1.0: demonstration release after empirical validation.
 
 See [upstream dependencies](docs/DEPENDENCIES.md). No upstream weights are bundled; project license and release terms are to be decided by JR-CORE.

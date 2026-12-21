@@ -8,12 +8,13 @@ class FocusSelector:
     Lock mode never replaces a selected ID. All-track mode still reserves four
     stable HUD slots but passes every detected track to the analysis.
     """
-    def __init__(self, limit=4, grace_frames=36, lock=False):
+    def __init__(self, limit=4, grace_frames=36, lock=False, min_hits=1):
         if limit<0 or grace_frames<0:
             raise ValueError("Focus limit and grace must be non-negative")
         self.limit=limit
         self.grace=grace_frames
         self.lock=lock
+        self.min_hits=max(1,min_hits)
         self.selected={}
         self.slots=[None]*(limit or 4)
 
@@ -28,7 +29,7 @@ class FocusSelector:
             available.extend(i for i,id_ in enumerate(self.slots)
                 if id_ is not None and id_ not in visible
                 and frame-self.selected[id_]>self.grace)
-        candidates=[t for t in tracks if t.id not in self.selected]
+        candidates=[t for t in tracks if t.id not in self.selected and getattr(t,'consecutive_hits',1)>=self.min_hits]
         candidates.sort(key=lambda t:(-area(t.detection.box)*t.detection.confidence,t.id))
         picked=sorted(candidates[:len(available)],key=lambda t:t.id)
         for i,t in zip(available,picked):

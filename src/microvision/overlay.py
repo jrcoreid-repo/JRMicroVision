@@ -74,20 +74,24 @@ def face_preview(frame,face,w,h,color):
     return Image.fromarray(cv2.cvtColor(tile,cv2.COLOR_BGR2RGB)).convert("RGBA")
 
 def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,model,threshold,
-             show_face=False,heads=None,detected_total=None,focus_limit=4,telemetry=None,loop_cost=None,slot_ids=None,faces=None,face_mode=False,face_ms=None,quality=None):
+             show_face=False,heads=None,detected_total=None,focus_limit=4,telemetry=None,loop_cost=None,slot_ids=None,faces=None,face_mode=False,face_ms=None,quality=None,render_tracks=None,render_faces=None,visual=None):
     im=frame.copy()
     h,w=im.shape[:2]; heads=heads or {}; telemetry=telemetry or {}; faces=faces or {}
     sc=max(.52,min(1.75,w/1280)); P=lambda n:max(1,round(n*sc))
     pad=P(12);gap=P(8); header_h=P(78); card_h=P(174 if face_mode else 120)
     tracks_by_id={t.id:t for t in tracks}
+    render_tracks=tracks if render_tracks is None else render_tracks
+    render_faces=faces if render_faces is None else render_faces
+    body_hold=visual.body_hold if visual else {}
+    face_hold=visual.face_hold if visual else {}
     if slot_ids is None:
         slot_ids=[t.id for t in tracks[:4]]
     shown=list(slot_ids[:4])
     shown += [None]*(min(focus_limit or 4,4)-len(shown))
     color_map={id_:COLORS[j%len(COLORS)] for j,id_ in enumerate(shown) if id_ is not None}
-    for t in tracks:
+    for t in render_tracks:
         draw_skeleton(im,t,threshold,sc,show_face and not face_mode,None if face_mode else heads.get(t.id),color_map.get(t.id,COLORS[(t.id-1)%len(COLORS)]))
-        obs=faces.get(t.id)
+        obs=render_faces.get(t.id)
         if face_mode and obs is not None:
             col=color_map.get(t.id,COLORS[(t.id-1)%len(COLORS)])[::-1]
             x1,y1,x2,y2=obs.box
@@ -95,6 +99,19 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
             for pt,score in zip(obs.points,obs.scores):
                 if score>0 and np.isfinite(pt).all():
                     cv2.circle(im,tuple(np.rint(pt).astype(int)),1,col,-1,cv2.LINE_AA)
+    for id_,(age,t) in body_hold.items():
+        draw_skeleton(im,t,threshold,sc,False,None,(118,130,145))
+    # Last face box only (no stale points on the current scene).
+    for id_,(age,f) in face_hold.items():
+        if id_ not in tracks_by_id:continue
+        x1,y1,x2,y2=f.box
+        col=(110,120,132)
+        for x in range(x1,x2,8):
+            cv2.line(im,(x,y1),(min(x+4,x2),y1),col,1)
+            cv2.line(im,(x,y2),(min(x+4,x2),y2),col,1)
+        for y in range(y1,y2,8):
+            cv2.line(im,(x1,y),(x1,min(y+4,y2)),col,1)
+            cv2.line(im,(x2,y),(x2,min(y+4,y2)),col,1)
     hud=Image.new("RGBA",(w,h),(0,0,0,0));d=ImageDraw.Draw(hud)
     # Metric strip: legible, transparent dark glass above the scene.
     panel(d,(pad,pad,w-pad,pad+header_h),P(12),(10,19,30,226))
@@ -131,16 +148,23 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
         txt(d,(x+P(10),pad+P(29)),value,P(16),c,True)
         txt(d,(x+P(10),pad+P(53)),sub,P(10),DIM)
     # Small ID chips in the scene: no full opaque bounding boxes or long labels.
-    for t in tracks:
-        col=color_map.get(t.id,COLORS[(t.id-1)%len(COLORS)])
+    for t in list(render_tracks)+[v[1] for v in body_hold.values()]:
+        held=t.id in body_hold
+        col=(118,130,145) if held else color_map.get(t.id,COLORS[(t.id-1)%len(COLORS)])
         x1,y1,_,_=t.detection.box
-        label=f"ID {t.id:03d}"
-        tw=P(64);th=P(21)
+        label=f"ID {t.id:03d}  HOLD" if held else f"ID {t.id:03d}"
+        tw=P(106 if held else 64);th=P(21)
         x=np.clip(round(x1),pad,w-pad-tw)
         y=np.clip(round(y1)-th-gap,pad+header_h+gap,h-pad-card_h-th-gap)
         if y<pad+header_h+gap: continue
         d.rounded_rectangle((x,y,x+tw,y+th),radius=P(5),fill=(11,24,35,220),outline=col+(180,),width=1)
         txt(d,(x+P(6),y+P(3)),label,P(11),col,True)
+    for id_,(age,f) in face_hold.items():
+        if id_ in tracks_by_id:
+            x1,y1,_,_=f.box
+            yy=round(y1)+P(3)
+            if pad+header_h+gap<yy<h-pad-card_h-P(14):
+                txt(d,(max(pad,round(x1)),yy),"LAST FACE",P(9),(190,194,203),True)
     # Fixed position / width regardless of current detection count.
     n=max(1,len(shown))
     y0=h-pad-card_h
@@ -168,8 +192,17 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
             px,py=round(x0+P(11)),round(y0+P(33))
             pw,ph=P(99),P(113)
             if obs is not None:
-                tile=face_preview(frame,obs,pw,ph,color)
-                if tile is not None:hud.paste(tile,(px,py))
+                tile=face_preview(frame,render_faces.get(id_,obs),pw,ph,color)
+                if tile is not None:
+                    hud.paste(tile,(px,py))
+                    if visual is not None:visual.face_tiles[id_]=tile
+            elif id_ in face_hold and visual is not None and id_ in visual.face_tiles:
+                tile=visual.face_tiles[id_]
+                if tile.size==(pw,ph):hud.paste(tile,(px,py))
+                else:hud.paste(tile.resize((pw,ph)),(px,py))
+                # Always timestamp the cached tile: no claim it is the current face.
+                d.rectangle((px,py+ph-P(21),px+pw,py+ph),fill=(26,33,43,245))
+                txt(d,(px+P(5),py+ph-P(18)),f"HOLD {face_hold[id_][0]/fps_src:.2f}s",P(10),(245,192,105),True)
             else:
                 d.rounded_rectangle((px,py,px+pw,py+ph),radius=P(5),fill=(18,30,43,245))
                 txt(d,(px+P(13),py+P(46)), "NO FACE",P(11),DIM,True)
@@ -185,7 +218,7 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
             txt(d,(gx,y0+P(67)),f"ROLL {roll}  |  EST.",P(10),DIM)
             txt(d,(gx,y0+P(83)),"POSE "+conf_text,P(10),DIM)
             txt(d,(gx,y0+P(101)),"MOTION "+fmt(t.motion if t else None,"{:.2f}"),P(12),color if t else DIM,True)
-            status="NO POSE" if id_ is not None and t is None else ("WAITING" if id_ is None else ("FACE OK" if obs is not None and obs.count>=40 else ("LOW LM" if obs else "NO FACE")))
+            status="POSE HOLD" if id_ in body_hold else ("NO POSE" if id_ is not None and t is None else ("WAITING" if id_ is None else ("FACE OK" if obs is not None and obs.count>=40 else ("LOW LM" if obs else ("FACE HOLD" if id_ in face_hold else "NO FACE")))))
             txt(d,(x0+P(12),y0+P(152)),status,P(10),color if status=="FACE OK" else DIM,True)
             gy=y0+P(121);gh=P(28);gw=max(P(20),x1-gx-P(10))
         else:
@@ -196,7 +229,7 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
             if show_face:
                 face=sum(visible(t.detection.points,t.detection.scores,i,threshold) for i in range(23,91)) if t is not None and len(t.detection.scores)>=91 else None
                 txt(d,(x0+P(12),y0+P(72)),f"FACE {face}/68" if face is not None else "FACE N/A",P(10),DIM)
-            status="TRACKING" if t is not None else ("NO POSE" if id_ is not None else "WAITING")
+            status="TRACKING" if t is not None else ("POSE HOLD" if id_ in body_hold else ("NO POSE" if id_ is not None else "WAITING"))
             status_color=color if t is not None else ((245,192,105) if id_ is not None else DIM)
             txt(d,(x0+P(12),y0+P(98)),status,P(10),status_color,True)
             # Current values are N/A when no pose; past observations remain

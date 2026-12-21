@@ -41,7 +41,9 @@ def head_roi(track,shape,threshold=.35):
     p,s=track.detection.points,track.detection.scores
     valid=lambda i: i<len(p) and s[i]>=threshold and np.isfinite(p[i]).all()
     core=[i for i in (0,1,2) if valid(i)]
-    if not core:return None
+    if not core:
+        core=[i for i in (3,4) if valid(i)]
+        if len(core)<2:return None
     anchor=np.mean(p[core],axis=0)
     sizes=[24.]
     for a,b,mult in ((1,2,2.2),(3,4,1.0),(5,6,.60)):
@@ -106,7 +108,7 @@ def estimate_angles(points,frame_shape):
 
 class FaceBackend:
     """YuNet on CPU; RTMPose-Face on requested ONNX Runtime device."""
-    def __init__(self,device,quality="performance",min_face_px=28,threshold=.45,detector_path=YUNET_PATH):
+    def __init__(self,device,quality="performance",min_face_px=28,threshold=.45,detector_path=YUNET_PATH,detector_threshold=.75,hint_frames=0):
         import onnxruntime as ort
         if not hasattr(ort,"disable_telemetry_events"):
             raise RuntimeError("ORT telemetry opt-out unavailable")
@@ -114,7 +116,9 @@ class FaceBackend:
         path=Path(detector_path)
         if not path.is_file():
             raise FileNotFoundError(f"YuNet model missing: {path}. Run python scripts/setup_face.py.")
-        self.det=cv2.FaceDetectorYN.create(str(path),"",(320,320),.75,.3,20)
+        self.det=cv2.FaceDetectorYN.create(str(path),"",(320,320),detector_threshold,.3,20)
+        self.hint_frames=max(0,hint_frames)
+        self.hints={}
         from rtmlib import RTMPose
         self.url=FACE_BASE+FACE_MODELS[quality]
         self.model=RTMPose(onnx_model=self.url,model_input_size=(256,256),
@@ -136,10 +140,27 @@ class FaceBackend:
         if np.asarray(p).shape!=(1,106,2) or np.asarray(s).shape!=(1,106):
             raise RuntimeError(f"Unexpected face landmark output: {np.asarray(p).shape}, {np.asarray(s).shape}")
 
-    def infer(self,frame,tracks,body_threshold):
+    def infer(self,frame,tracks,body_threshold,frame_index=None):
         candidates=[]
+        active_ids={t.id for t in tracks}
+        # A very short previous spatial ROI is a detector search hint only,
+        # not a face match or a carried-forward observation.
+        if frame_index is not None and getattr(self,"hint_frames",0):
+            self.hints={k:v for k,v in self.hints.items() if k in active_ids and frame_index-v[0]<=self.hint_frames}
+        else:
+            self.hints={}
+        by_id={t.id:t for t in tracks}
         for t in tracks:
             data=head_roi(t,frame.shape,body_threshold)
+            if data is None and t.id in self.hints:
+                from .tracker import common_displacement
+                _,old_box,old_body=self.hints[t.id]
+                shift,reliable=common_displacement(old_body,t.detection,body_threshold)
+                side=max(old_box[2]-old_box[0],old_box[3]-old_box[1])
+                if reliable and np.linalg.norm(shift)<.65*side:
+                    anchor=np.array([(old_box[0]+old_box[2])/2,(old_box[1]+old_box[3])/2])+shift
+                    roi=clip_box((anchor[0]-side,anchor[1]-side,anchor[0]+side,anchor[1]+side),frame.shape[1],frame.shape[0])
+                    if roi is not None:data=(roi,anchor)
             if data is None:continue
             roi,anchor=data
             x1,y1,x2,y2=roi
@@ -167,6 +188,8 @@ class FaceBackend:
             yaw,pitch,roll=estimate_angles(p5,frame.shape) if count>=40 else (None,None,None)
             result[id_]=FaceObservation(box,pts,clean,det_score,count,yaw,pitch,roll)
             used.append(box)
+            if frame_index is not None and getattr(self,"hint_frames",0) and count>=20:
+                self.hints[id_]=(frame_index,box,by_id[id_].detection)
         return result
 
 def synthetic_faces(frame,tracks,idx):

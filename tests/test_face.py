@@ -20,6 +20,8 @@ class TestFace(unittest.TestCase):
         self.assertEqual(b[0],0)
         self.assertLessEqual(b[2],200)
         t=track();t.detection.scores[:3]=0
+        self.assertIsNotNone(head_roi(t,(200,200,3)))  # ears anchor fallback
+        t.detection.scores[:5]=0
         self.assertIsNone(head_roi(t,(200,200,3)))
     def test_candidate_matching(self):
         r=np.array([80,80,160,160,110,130,210,130,160,160,125,200,195,200,.9])
@@ -36,6 +38,21 @@ class TestFace(unittest.TestCase):
         self.assertAlmostEqual(pitch,0,delta=1)
         self.assertAlmostEqual(roll,0,delta=1)
         self.assertEqual(estimate_angles(np.zeros((5,2)),(720,1280,3)),(None,None,None))
+    def test_short_spatial_hint_when_head_points_missing(self):
+        face=FaceBackend.__new__(FaceBackend)
+        face.threshold=.45;face.min_face_px=28;face.hint_frames=4;face.hints={}
+        class Detector:
+            def detect(self,im):
+                return 1,np.array([[75,65,170,185,115,110,205,110,160,152,128,200,192,200,.97]])
+        def model(im,boxes):
+            x1,y1,x2,y2=boxes[0]
+            return np.tile([(x1+x2)/2,(y1+y2)/2],(1,106,1)),np.ones((1,106))
+        face.det=Detector();face.model=model
+        f=np.zeros((260,260,3),np.uint8)
+        self.assertIn(1,face.infer(f,[track(1)],.35,frame_index=0))
+        t=track(1);t.detection.scores[:5]=0
+        self.assertIn(1,face.infer(f,[t],.35,frame_index=1))
+        self.assertEqual(face.infer(f,[t],.35,frame_index=10),{})
     def test_duplicate_face_not_assigned_twice(self):
         # Model/detector doubles on synthetic pixels: no ONNX inference.
         face=FaceBackend.__new__(FaceBackend);face.threshold=.45;face.min_face_px=28
