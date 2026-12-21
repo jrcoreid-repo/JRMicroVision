@@ -1,0 +1,110 @@
+# JR-CORE MicroVision
+### Classroom activity observation · GPU proof of concept
+
+**Version:** 0.1.0 • **Status:** Research prototype; GPU video benchmark not yet validated.
+
+MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
+
+## Implemented in v0.1
+
+- RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
+- Geometric short-term tracking and anonymous per-clip IDs (not face recognition).
+- 17-keypoint COCO-style body skeleton and confidence-filtered landmarks.
+- Optional experimental RTMPose whole-body mode: additional visible facial landmarks, not emotion inference.
+- Transparent overlay with current person count, inference time, measured processing FPS and group pose-motion history.
+- Track/frame CSV files and detailed benchmark JSON.
+- Original source video FPS; audio omitted. ID label M = relative pose motion/s; optional whole-body F = visible face landmarks.
+- 30–60 second test limit, CPU smoke and tracker tests.
+
+## Repository upload
+
+Create an empty **private** GitHub repository named `JRMicroVision`. Extract this ZIP, then upload the **contents inside** the JRMicroVision folder to the repository root. Alternatively use Git locally:
+
+```bash
+cd JRMicroVision
+git init
+git add .
+git commit -m "Initialize JRMicroVision PoC v0.1.0"
+git branch -M main
+git remote add origin https://github.com/YOUR_USERNAME/JRMicroVision.git
+git push -u origin main
+```
+
+If the remote already has a README or other commits, clone the existing repository first and copy these project files into the clone instead of overwriting history. Check `git status` before pushing. Do not commit classroom videos, results containing individuals, credentials, or weights. The `.gitignore` provides a first layer, not a substitute for reviewing staged files.
+
+## RunPod quick start
+
+1. Create an NVIDIA GPU Pod with a CUDA 12 / cuDNN 9 compatible environment and Python 3.10+. Use a GPU with adequate VRAM; select an affordable hourly offer.
+2. Open a terminal (SSH or Jupyter terminal). Clone this repo using your own authorized access, or upload the extracted source folder.
+3. Upload an authorized 30–60 s clip privately to `data/classroom.mp4`. Do not commit it to GitHub.
+4. Execute:
+
+```bash
+cd JRMicroVision
+bash scripts/setup_runpod.sh
+source .venv/bin/activate
+python main.py --input data/classroom.mp4 --max-seconds 30 --output outputs/trial_001
+```
+
+Models download from upstream on first use. This can take time and requires Internet connectivity. Review upstream model provenance and usage rights before downloading/deploying. Inspect console output (model CUDA providers) and monitor GPU usage with `nvidia-smi`. A provider listing alone is not full proof of GPU utilization.
+
+### Quality comparison
+
+```bash
+python main.py --input data/classroom.mp4 --quality lightweight --max-seconds 30 --output outputs/trial_light
+python main.py --input data/classroom.mp4 --quality performance --max-seconds 30 --output outputs/trial_quality
+python main.py --input data/classroom.mp4 --config configs/wholebody.json --max-seconds 10 --output outputs/trial_wholebody
+```
+
+Balanced RTMO is the default to test many people. Whole-body is an optional, slower experiment; facial landmark visibility must be manually checked before claims. Results will vary with distance, overlap, lighting and hardware. Do **not** assume real-time performance until benchmarked. Output directory names must be new.
+
+### Download outputs
+
+- `annotated.mp4`: H.264 video if FFmpeg/libx264 is available; otherwise `annotated_mp4v.mp4`.
+- `tracks.csv`: anonymous track key, timestamp, visible keypoint count, motion estimate.
+- `frames.csv`: aggregate values, per-frame inference duration and processing speed.
+- `benchmark.json`: throughput, real-time factor, inference p50/p95, config and source resolution/FPS.
+
+Keep all outputs private. Do not share student footage or track-level records outside the authorized scope. Stop the GPU Pod after each experiment and check any ongoing volume charges. See [RunPod workflow](docs/RUNPOD.md).
+
+## CPU smoke test (no model download)
+
+```bash
+# On a Python environment with base dependencies installed:
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+python scripts/make_smoke_video.py
+python main.py --input data/synthetic_smoke.mp4 --smoke --max-seconds 3 --output outputs/smoke_001
+```
+
+Synthetic tracks are explicitly watermarked; never use smoke-test speed as an AI benchmark.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[Local classroom video] --> B[RTMO / RTMPose]
+    B --> C[Confidence filtering]
+    C --> D[Geometric tracker]
+    D --> E[Temporal pose-motion analysis]
+    E --> F[Transparent OpenCV HUD]
+    F --> G[Annotated MP4]
+    E --> H[CSV and performance JSON]
+```
+
+## Scientific scope / limitations
+
+IDs are assigned geometrically and reset for each invocation. Occlusion and crossing can cause ID switches and missed tracks. Relative motion is the clipped mean displacement of visible, torso-centered, scale-normalized body landmarks per second, not a calibrated physical velocity; it is sensitive to projection, detector jitter and visibility. Group motion is the median of available individual values. No claim is made that motion, pose, gaze, or expression reveals emotions, learning outcomes, mental health, or attention. Real micro-expression studies need appropriate close-up imaging, temporal sampling, and validated annotation. This 30 FPS baseline is not a validated micro-expression detector.
+
+For research involving children, obtain appropriate permissions, apply data minimization and restrict retention/access. No face identification, persistent person identifiers or decisions about students are included. See [Data handling](docs/DATA_HANDLING.md) and [Benchmark protocol](docs/BENCHMARK.md).
+
+## Roadmap
+
+- v0.1: baseline (this repo).
+- v0.2: validated face landmark visibility and geometric head orientation.
+- v0.3: observable action/gesture labels with dataset validation.
+- v0.4: time-aligned movement similarity and synchronization evaluation.
+- v0.5: refined HUD, export and GPU acceleration profiling.
+- v1.0: demonstration release after empirical validation.
+
+See [upstream dependencies](docs/DEPENDENCIES.md). No upstream weights are bundled; project license and release terms are to be decided by JR-CORE.

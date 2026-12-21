@@ -1,0 +1,5 @@
+# Base dependencies; use the installation scripts for RTMLib + ONNX Runtime.
+numpy>=1.26,<3
+scipy>=1.11,<2
+opencv-contrib-python-headless>=4.9,<5
+tqdm>=4.65,<5
