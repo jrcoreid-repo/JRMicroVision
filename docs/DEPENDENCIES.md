@@ -8,4 +8,7 @@
 - Pillow (text and RGBA compositing), psutil (local process metrics), nvidia-ml-py (local NVML device telemetry).
 - Inter typeface: https://rsms.me/inter/ — bundled character-subset fonts under SIL Open Font License 1.1; see `assets/fonts/OFL.txt`.
 
+- Optional Face6: RTMPose face t/s/m ONNX checkpoints (106 LaPa-layout landmarks), https://github.com/Tau-J/rtmlib#model-zoo and https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose.
+- YuNet detector: https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet — pinned 2023mar artifact SHA-256 checked by scripts/setup_face.py. Confirm pretrained-weight and dataset permissions before use/redistribution, especially client deployment; no model weights included.
+
 The default backend was chosen to avoid direct dependency on Ultralytics code and the distinct AGPL/Enterprise licensing decision associated with it. No project license is assigned in the ZIP; the repository owner should select a release license only after reviewing dependencies and applicable rights.

@@ -54,12 +54,31 @@ def draw_skeleton(im,t,threshold,scale,show_face,head,rgb):
     xy=(round(head["x"]),round(head["y"]))
     cv2.circle(im,xy,max(4,round(7*scale)),col,1,cv2.LINE_AA)
 
+def face_preview(frame,face,w,h,color):
+    """A fresh in-memory crop with landmarks, never a separately saved image."""
+    x1,y1,x2,y2=face.box
+    pad=.12*max(x2-x1,y2-y1)
+    x1=max(0,int(x1-pad));y1=max(0,int(y1-pad))
+    x2=min(frame.shape[1],int(x2+pad));y2=min(frame.shape[0],int(y2+pad))
+    crop=frame[y1:y2,x1:x2]
+    if crop.size==0:return None
+    scale=min(w/crop.shape[1],h/crop.shape[0])
+    nw,nh=max(1,round(crop.shape[1]*scale)),max(1,round(crop.shape[0]*scale))
+    tile=np.full((h,w,3),(24,18,12),dtype=np.uint8)
+    dx,dy=(w-nw)//2,(h-nh)//2
+    tile[dy:dy+nh,dx:dx+nw]=cv2.resize(crop,(nw,nh),interpolation=cv2.INTER_LINEAR)
+    for pt,score in zip(face.points,face.scores):
+        if score<=0 or not np.isfinite(pt).all():continue
+        a,b=np.rint((pt-np.array([x1,y1]))*scale+[dx,dy]).astype(int)
+        if 0<=a<w and 0<=b<h:cv2.circle(tile,(int(a),int(b)),1,color[::-1],-1,cv2.LINE_AA)
+    return Image.fromarray(cv2.cvtColor(tile,cv2.COLOR_BGR2RGB)).convert("RGBA")
+
 def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,model,threshold,
-             show_face=False,heads=None,detected_total=None,focus_limit=4,telemetry=None,loop_cost=None,slot_ids=None):
+             show_face=False,heads=None,detected_total=None,focus_limit=4,telemetry=None,loop_cost=None,slot_ids=None,faces=None,face_mode=False,face_ms=None,quality=None):
     im=frame.copy()
-    h,w=im.shape[:2]; heads=heads or {}; telemetry=telemetry or {}
+    h,w=im.shape[:2]; heads=heads or {}; telemetry=telemetry or {}; faces=faces or {}
     sc=max(.52,min(1.75,w/1280)); P=lambda n:max(1,round(n*sc))
-    pad=P(12);gap=P(8); header_h=P(78); card_h=P(120)
+    pad=P(12);gap=P(8); header_h=P(78); card_h=P(174 if face_mode else 120)
     tracks_by_id={t.id:t for t in tracks}
     if slot_ids is None:
         slot_ids=[t.id for t in tracks[:4]]
@@ -67,13 +86,23 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
     shown += [None]*(min(focus_limit or 4,4)-len(shown))
     color_map={id_:COLORS[j%len(COLORS)] for j,id_ in enumerate(shown) if id_ is not None}
     for t in tracks:
-        draw_skeleton(im,t,threshold,sc,show_face,heads.get(t.id),color_map.get(t.id,COLORS[(t.id-1)%len(COLORS)]))
+        draw_skeleton(im,t,threshold,sc,show_face and not face_mode,None if face_mode else heads.get(t.id),color_map.get(t.id,COLORS[(t.id-1)%len(COLORS)]))
+        obs=faces.get(t.id)
+        if face_mode and obs is not None:
+            col=color_map.get(t.id,COLORS[(t.id-1)%len(COLORS)])[::-1]
+            x1,y1,x2,y2=obs.box
+            cv2.rectangle(im,(x1,y1),(x2-1,y2-1),col,max(1,P(1)),cv2.LINE_AA)
+            for pt,score in zip(obs.points,obs.scores):
+                if score>0 and np.isfinite(pt).all():
+                    cv2.circle(im,tuple(np.rint(pt).astype(int)),1,col,-1,cv2.LINE_AA)
     hud=Image.new("RGBA",(w,h),(0,0,0,0));d=ImageDraw.Draw(hud)
     # Metric strip: legible, transparent dark glass above the scene.
     panel(d,(pad,pad,w-pad,pad+header_h),P(12),(10,19,30,226))
     left=P(228)
     txt(d,(pad+P(13),pad+P(11)),"JR-CORE  /  MICROVISION",P(16),WHITE,True)
     model_name={"wholebody":"RTMW","rtmpose":"RTMPOSE"}.get(model,model.upper())
+    if model=="rtmo" and quality:
+        model_name+={"lightweight":"-S","balanced":"-M","performance":"-L"}.get(quality,"")
     detected_total=len(tracks) if detected_total is None else detected_total
     txt(d,(pad+P(13),pad+P(34)),f"v{__version__}  |  {model_name}  |  {timestamp:05.1f}s",P(11),DIM)
     txt(d,(pad+P(13),pad+P(52)),f"FOCUS {len(tracks)}/{focus_limit or detected_total}  ·  ALL {detected_total}",P(11),COLORS[0],True)
@@ -84,13 +113,13 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
     gpu_short=(gpu_name or "GPU").replace("NVIDIA ","").replace("GeForce ","")
     entries=[
         ("PROCESS FPS",fmt(processing_fps if processing_fps else None,"{:.1f}"),f"source {fps_src:.0f}",COLORS[0]),
-        ("INFERENCE",fmt(infer_ms,"{:.1f} ms"),"backend",WHITE),
+        ("BODY INFER",fmt(infer_ms,"{:.1f} ms"),"backend",WHITE),
         ("GPU LOAD",fmt(gpu,"{:.0f}%"),gpu_short[:18],WHITE),
         ("VRAM",f"{vram/1024:.1f}/{total/1024:.0f} GiB" if vram is not None and total else "N/A","device",WHITE),
         ("RAM",fmt(rss/1024 if rss is not None else None,"{:.2f} GiB"),"process RSS",WHITE),
         ("CPU",fmt(cpu,"{:.1f} cores"),"process",WHITE),
         ("GPU POWER",fmt(power,"{:.0f} W"),fmt(telemetry.get("gpu_temp_c"),"{:.0f}°C"),WHITE)]
-    if loop_cost is not None:entries.append(("LOOP COST",f"${loop_cost:.4f}","estimate",COLORS[0]))
+    if face_mode:entries.insert(2,("FACE STAGE",fmt(face_ms,"{:.1f} ms"),"all slots",WHITE))
     avail=w-2*pad-left-P(10)
     if avail<P(640):
         entries=entries[:5]
@@ -133,21 +162,48 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
             conf_text=f"{t.detection.confidence*100:.0f}%  |  {visible_n}/17"
         else:
             conf_text="N/A"
-        txt(d,(x0+P(12),y0+P(34)), "POSE "+conf_text,P(11),DIM)
-        head=heads.get(id_) if t is not None else None
-        roll=head.get("roll") if head is not None else None
-        txt(d,(x0+P(12),y0+P(53)), "HEAD ROLL "+fmt(roll,"{:+.0f}°"),P(11),DIM)
-        if show_face:
-            face=sum(visible(t.detection.points,t.detection.scores,i,threshold) for i in range(23,91)) if t is not None and len(t.detection.scores)>=91 else None
-            txt(d,(x0+P(12),y0+P(72)),f"FACE {face}/68" if face is not None else "FACE N/A",P(10),DIM)
-        status="TRACKING" if t is not None else ("NO POSE" if id_ is not None else "WAITING")
-        status_color=color if t is not None else ((245,192,105) if id_ is not None else DIM)
-        txt(d,(x0+P(12),y0+P(98)),status,P(10),status_color,True)
-        # Current values are N/A when no pose; past observations remain
-        # visible with true time gaps. A replacement ID has its own history.
-        gx=x0+cw*.54;gy=y0+P(53);gw=max(P(20),x1-gx-P(12));gh=P(44)
-        txt(d,(gx,y0+P(11)),"POSE MOTION",P(10),DIM,True)
-        txt(d,(gx,y0+P(27)),fmt(t.motion if t is not None else None,"{:.2f}"),P(18),color if t is not None else DIM,True)
+        if face_mode:
+            obs=faces.get(id_)
+            # Fixed-size thumbnail stays present even if face or body is missing.
+            px,py=round(x0+P(11)),round(y0+P(33))
+            pw,ph=P(99),P(113)
+            if obs is not None:
+                tile=face_preview(frame,obs,pw,ph,color)
+                if tile is not None:hud.paste(tile,(px,py))
+            else:
+                d.rounded_rectangle((px,py,px+pw,py+ph),radius=P(5),fill=(18,30,43,245))
+                txt(d,(px+P(13),py+P(46)), "NO FACE",P(11),DIM,True)
+            d.rounded_rectangle((px,py,px+pw,py+ph),radius=P(5),outline=color+(170,),width=1)
+            gx=x0+P(121)
+            cnt=f"{obs.count}/106" if obs is not None else "N/A"
+            txt(d,(gx,y0+P(34)),f"FACE LM  {cnt}",P(11),WHITE,True)
+            # Distinguish approximate orientation from directly observed roll.
+            yaw=fmt(obs.yaw if obs else None,"{:+.0f}°")
+            pitch=fmt(obs.pitch if obs else None,"{:+.0f}°")
+            roll=fmt(obs.roll if obs else None,"{:+.0f}°")
+            txt(d,(gx,y0+P(52)),f"YAW {yaw}  |  PITCH {pitch}",P(10),DIM)
+            txt(d,(gx,y0+P(67)),f"ROLL {roll}  |  EST.",P(10),DIM)
+            txt(d,(gx,y0+P(83)),"POSE "+conf_text,P(10),DIM)
+            txt(d,(gx,y0+P(101)),"MOTION "+fmt(t.motion if t else None,"{:.2f}"),P(12),color if t else DIM,True)
+            status="NO POSE" if id_ is not None and t is None else ("WAITING" if id_ is None else ("FACE OK" if obs is not None and obs.count>=40 else ("LOW LM" if obs else "NO FACE")))
+            txt(d,(x0+P(12),y0+P(152)),status,P(10),color if status=="FACE OK" else DIM,True)
+            gy=y0+P(121);gh=P(28);gw=max(P(20),x1-gx-P(10))
+        else:
+            txt(d,(x0+P(12),y0+P(34)), "POSE "+conf_text,P(11),DIM)
+            head=heads.get(id_) if t is not None else None
+            roll=head.get("roll") if head is not None else None
+            txt(d,(x0+P(12),y0+P(53)), "HEAD ROLL "+fmt(roll,"{:+.0f}°"),P(11),DIM)
+            if show_face:
+                face=sum(visible(t.detection.points,t.detection.scores,i,threshold) for i in range(23,91)) if t is not None and len(t.detection.scores)>=91 else None
+                txt(d,(x0+P(12),y0+P(72)),f"FACE {face}/68" if face is not None else "FACE N/A",P(10),DIM)
+            status="TRACKING" if t is not None else ("NO POSE" if id_ is not None else "WAITING")
+            status_color=color if t is not None else ((245,192,105) if id_ is not None else DIM)
+            txt(d,(x0+P(12),y0+P(98)),status,P(10),status_color,True)
+            # Current values are N/A when no pose; past observations remain
+            # visible with true time gaps. A replacement ID has its own history.
+            gx=x0+cw*.54;gy=y0+P(53);gw=max(P(20),x1-gx-P(12));gh=P(44)
+            txt(d,(gx,y0+P(11)),"POSE MOTION",P(10),DIM,True)
+            txt(d,(gx,y0+P(27)),fmt(t.motion if t is not None else None,"{:.2f}"),P(18),color if t is not None else DIM,True)
         for f in (0,.5,1):
             yy=gy+f*gh;d.line((gx,yy,gx+gw,yy),fill=(95,121,147,90),width=1)
         vals=individual.get(id_) if id_ is not None else []
@@ -162,7 +218,7 @@ def draw_hud(frame,tracks,individual,timestamp,fps_src,processing_fps,infer_ms,m
             else:
                 d.point(point,fill=color+(255,))
             prev=point
-        txt(d,(gx,y0+P(101)),f"{individual.frames/fps_src:.0f}s  ·  0–{ymax:.1f} rel/s",P(9),DIM)
+        txt(d,(gx,y0+P(154 if face_mode else 101)),f"{individual.frames/fps_src:.0f}s  ·  0–{ymax:.1f} rel/s",P(9),DIM)
     if model=="SMOKE":
         txt(d,(pad+P(12),pad+header_h+P(5)),"SYNTHETIC TEST · NOT AI",P(14),(255,180,100),True)
     out=Image.alpha_composite(Image.fromarray(cv2.cvtColor(im,cv2.COLOR_BGR2RGB)).convert("RGBA"),hud).convert("RGB")

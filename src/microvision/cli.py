@@ -30,6 +30,9 @@ def args_parser():
     p.add_argument("--lock-subjects",action=argparse.BooleanOptionalAction,default=None,help="Never replace focused IDs after they disappear")
     p.add_argument("--show-head",action=argparse.BooleanOptionalAction,default=None,help="Display observable head position and 2D eye-line roll")
     p.add_argument("--show-face-landmarks", action=argparse.BooleanOptionalAction, default=None, help="Draw visible facial points only with wholebody; never identifies faces")
+    p.add_argument("--face",action=argparse.BooleanOptionalAction,default=None,help="Experimental per-slot face detector, landmarks and head orientation")
+    p.add_argument("--face-quality",choices=["lightweight","balanced","performance"],default=None)
+    p.add_argument("--min-face-px",type=float,default=None,help="Reject smaller source-image face boxes")
     p.add_argument("--hourly-cost",type=float,default=None,help="Optional USD/hour estimate for the measured processing loop (not actual billed cost)")
     p.add_argument("--no-h264",action="store_true",help="Skip optional final H.264 conversion")
     p.add_argument("--smoke",action="store_true",help="Test rendering and CSV using synthetic keypoints, not AI predictions")
@@ -85,11 +88,17 @@ def main():
     cfg.setdefault("focus_grace_seconds",1.2)
     cfg.setdefault("lock_subjects",False)
     cfg.setdefault("show_head",True)
-    for name in ("max_subjects","lock_subjects","show_head","focus_grace_seconds","max_missing_seconds"):
+    cfg.setdefault("face",False)
+    cfg.setdefault("face_quality","performance")
+    cfg.setdefault("min_face_px",28.0)
+    cfg.setdefault("face_threshold",.45)
+    for name in ("max_subjects","lock_subjects","show_head","focus_grace_seconds","max_missing_seconds","face","face_quality","min_face_px"):
         if getattr(args,name) is not None:
             cfg[name]=getattr(args,name)
     if cfg["max_subjects"]<0 or any(not math.isfinite(cfg[k]) or cfg[k]<0 for k in ("focus_grace_seconds","max_missing_seconds")):
         raise SystemExit("Focus limit and retention durations must be finite and non-negative")
+    if not math.isfinite(cfg["min_face_px"]) or cfg["min_face_px"]<10:
+        raise SystemExit("--min-face-px must be finite and >=10")
     if args.show_face_landmarks is not None:
         cfg["show_face_landmarks"]=args.show_face_landmarks
     if cfg["model"]!="wholebody":
@@ -130,6 +139,14 @@ def main():
     else:
         engine=None
         print("SMOKE TEST ONLY: synthetic keypoints")
+    face_engine=None
+    if cfg["face"]:
+        from .face import FaceBackend,synthetic_faces
+        if not args.smoke:
+            face_engine=FaceBackend(cfg["device"],cfg["face_quality"],cfg["min_face_px"],cfg["face_threshold"])
+            print("Face landmark preflight with blank pixels (excluded from timing)")
+            face_engine.preflight()
+            print("Face model providers:",face_engine.providers)
     tracker=Tracker(max_missing=max(1,round(fps*cfg["max_missing_seconds"])))
     focus=FocusSelector(cfg["max_subjects"],round(fps*cfg["focus_grace_seconds"]),cfg["lock_subjects"])
     individual=IndividualHistory(max(2,round(fps*cfg["history_seconds"])))
@@ -145,9 +162,12 @@ def main():
     idx=0
     loop_times=[]
     inference_times=[]
+    face_times=[]
+    face_counts=[]
     focus_counts=[]
     slot_assigned=[0]*len(focus.slots)
     slot_observed=[0]*len(focus.slots)
+    slot_faces=[0]*len(focus.slots)
     detected_counts=[]
     observed_ids=set()
     sampler=ResourceSampler(interval=.5,gpu=cfg["device"]=="cuda" and not args.smoke).start()
@@ -158,9 +178,9 @@ def main():
             tc=csv.writer(tf)
             fc=csv.writer(ff)
             sc=csv.writer(sf)
-            sc.writerow(["frame","video_seconds","slot","track_id","status"])
-            tc.writerow(["frame","video_seconds","track_id","keypoint_mean_confidence","visible_body_keypoints","relative_pose_motion_per_s","visible_face_landmarks","head_x_px","head_y_px","head_roll_deg"])
-            fc.writerow(["frame","video_seconds","active_tracks","detected_tracks_total","inference_ms","previous_processing_fps"])
+            sc.writerow(["frame","video_seconds","slot","track_id","status","face_status"])
+            tc.writerow(["frame","video_seconds","track_id","keypoint_mean_confidence","visible_body_keypoints","relative_pose_motion_per_s","visible_face_landmarks","head_x_px","head_y_px","head_roll_deg","face_detector_score","face_landmark_count","face_yaw_est_deg","face_pitch_est_deg","face_roll_2d_deg"])
+            fc.writerow(["frame","video_seconds","active_tracks","detected_tracks_total","inference_ms","previous_processing_fps","face_stage_ms","face_observations"])
             while ok and (limit is None or idx<limit):
                 timestamp=idx/fps
                 t0=time.perf_counter()
@@ -169,21 +189,38 @@ def main():
                 all_tracks=tracker.update(detected,idx,fps)
                 active=focus.update(all_tracks,idx)
                 observed_ids.update(t.id for t in active)
+                faces={}
+                face_stage_ms=None
+                if cfg["face"]:
+                    visible_slots=set(focus.slots[:4])
+                    selected_for_face=[t for t in active if t.id in visible_slots]
+                    tf0=time.perf_counter()
+                    faces=synthetic_faces(frame,selected_for_face,idx) if args.smoke else face_engine.infer(frame,selected_for_face,cfg["keypoint_threshold"])
+                    face_stage_ms=(time.perf_counter()-tf0)*1000
+                    face_times.append(face_stage_ms)
+                    face_counts.append(len(faces))
                 active_ids={t.id for t in active}
                 for j,id_ in enumerate(focus.slots):
                     assigned=id_ is not None
                     observed=assigned and id_ in active_ids
                     slot_assigned[j]+=int(assigned)
                     slot_observed[j]+=int(observed)
+                    face=faces.get(id_)
+                    slot_faces[j]+=int(face is not None)
                     sc.writerow([idx,f"{timestamp:.4f}",j+1,id_ if assigned else "",
-                                 "observed" if observed else ("missing" if assigned else "unassigned")])
+                                 "observed" if observed else ("missing" if assigned else "unassigned"),
+                                 ("detected" if face is not None else ("missing" if observed else "no_pose")) if cfg["face"] and j<4 else "disabled"])
                 heads={t.id:head_observation(t,cfg["keypoint_threshold"]) for t in active} if cfg["show_head"] else {}
+                # In face mode suppress the old body eye-line fallback, so no weak
+                # body-based head values are silently substituted during face loss.
+                if cfg["face"]:
+                    heads={id_:{"x":(f.box[0]+f.box[2])/2,"y":(f.box[1]+f.box[3])/2,"roll":f.roll}
+                           for id_,f in faces.items()} if cfg["show_head"] else {}
                 individual.update(idx,active,heads,cfg["keypoint_threshold"])
                 process_fps=float(1/np.mean(loop_times[-30:])) if loop_times else 0.0
-                loop_cost=(time.perf_counter()-wall_start)*args.hourly_cost/3600 if args.hourly_cost is not None else None
                 rendered=draw_hud(frame,active,individual,timestamp,fps,process_fps,infer_ms,
                                   "SMOKE" if args.smoke else cfg["model"],cfg["keypoint_threshold"],
-                                  cfg["show_face_landmarks"],heads,len(all_tracks),cfg["max_subjects"],sampler.latest(),loop_cost,slot_ids=focus.slots)
+                                  cfg["show_face_landmarks"],heads,len(all_tracks),cfg["max_subjects"],sampler.latest(),slot_ids=focus.slots,faces=faces,face_mode=cfg["face"],face_ms=face_stage_ms,quality=cfg["quality"])
                 if ow!=w or oh!=h:
                     rendered=cv2.copyMakeBorder(rendered,0,oh-h,0,ow-w,cv2.BORDER_CONSTANT,value=(0,0,0))
                 writer.write(rendered)
@@ -192,12 +229,18 @@ def main():
                     visible=int(np.sum(d.scores[:17]>=cfg["keypoint_threshold"]))
                     face=int(np.sum(d.scores[23:91]>=cfg["keypoint_threshold"])) if len(d.scores)>=91 else None
                     head=heads.get(track.id)
+                    face_obs=faces.get(track.id)
                     tc.writerow([idx,f"{timestamp:.4f}",track.id,f"{d.confidence:.4f}",visible,
                                  "" if track.motion is None else f"{track.motion:.5f}","" if face is None else face,
                                  "" if head is None else f"{head['x']:.2f}",
                                  "" if head is None else f"{head['y']:.2f}",
-                                 "" if head is None or head["roll"] is None else f"{head['roll']:.2f}"])
-                fc.writerow([idx,f"{timestamp:.4f}",len(active),len(all_tracks),f"{infer_ms:.3f}",f"{process_fps:.2f}"])
+                                 "" if head is None or head["roll"] is None else f"{head['roll']:.2f}",
+                                 "" if face_obs is None else round(face_obs.detection_score,4),
+                                 "" if face_obs is None else face_obs.count,
+                                 "" if face_obs is None or face_obs.yaw is None else round(face_obs.yaw,2),
+                                 "" if face_obs is None or face_obs.pitch is None else round(face_obs.pitch,2),
+                                 "" if face_obs is None or face_obs.roll is None else round(face_obs.roll,2)])
+                fc.writerow([idx,f"{timestamp:.4f}",len(active),len(all_tracks),f"{infer_ms:.3f}",f"{process_fps:.2f}","" if face_stage_ms is None else f"{face_stage_ms:.3f}",len(faces)])
                 inference_times.append(infer_ms)
                 focus_counts.append(len(active))
                 detected_counts.append(len(all_tracks))
@@ -252,6 +295,12 @@ def main():
              "processing_fps":perf,"throughput_realtime_factor":perf/fps,
              "inference_ms_median":float(np.median(inference_times)),
              "inference_ms_p95":float(np.percentile(inference_times,95)),
+             "face_stage_ms_median":float(np.median(face_times)) if face_times else None,
+             "face_stage_ms_p95":float(np.percentile(face_times,95)) if face_times else None,
+             "face_model":{"providers":face_engine.providers,"url":face_engine.url,"detector_sha256":face_engine.detector_sha256} if face_engine else None,
+             "face_observation_coverage":[{"slot":j+1,"pose_observed_frames":slot_observed[j],"face_detected_frames":n,
+                 "face_detected_fraction_when_pose_observed":n/slot_observed[j] if slot_observed[j] else None}
+                  for j,n in enumerate(slot_faces[:4])] if cfg["face"] else [],
              "unique_track_ids_assigned":tracker.next_id-1,
              "unique_focused_ids":len(observed_ids),
              "max_simultaneous_tracks":max(focus_counts,default=0),

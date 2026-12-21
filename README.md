@@ -1,11 +1,11 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.4.1 • **Status:** Research prototype; v0.4.1 GPU performance and tracking accuracy pending validation.
+**Version:** 0.5.0 • **Status:** Research prototype; v0.5 experimental face geometry; GPU face performance and accuracy pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.4.1
+## Implemented in v0.5
 
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
 - Geometric short-term tracking and anonymous per-clip IDs (not face recognition).
@@ -15,6 +15,7 @@ MicroVision analyzes a local classroom activity video and produces one annotated
 - Input SHA-256 and package-version provenance in benchmarks, plus comparison and preflight scripts.
 - Focus mode: at most four anonymous tracks at once, retaining selected IDs through a grace period. Focused tracks drive overlays and motion metrics.
 - Observable 2D head position and eye-line roll when the landmarks are visible; no emotion, gaze or 3D head pose inference.
+- Optional pose-linked face mode: YuNet face detection in selected head regions, RTMPose-Face6 106 landmarks, fresh per-slot face crops, approximate orientation. No face recognition or emotion classification.
 - Fixed display slots remain in place even when all poses disappear; missing observations are N/A with gaps in individual histories, never interpolated.
 - Transparent Inter-font HUD with color-linked ID chips, individual time-series cards and a compact local hardware telemetry strip.
 - GPU load, VRAM, power and temperature via NVML; process RSS and CPU core-equivalents via psutil; estimated measured-loop USD cost when an hourly rate is supplied.
@@ -64,17 +65,35 @@ python main.py --input data/classroom.mp4 --max-subjects 4 --quality balanced --
 python main.py --input data/classroom.mp4 --max-subjects 4 --lock-subjects --output outputs/focus_locked
 ```
 
-### Upgrade an existing RunPod environment to v0.4.1
+### Upgrade an existing RunPod environment to v0.5
 
 ```bash
 cd /workspace/JRMicroVision
 git pull --ff-only
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python main.py --input data/classroom.mp4 --model rtmo --quality balanced --max-subjects 4 --hourly-cost 1.40 --output outputs/trial_041
+python main.py --input data/classroom.mp4 --model rtmo --quality performance --max-subjects 4 --output outputs/trial_rtmo_l_v05
 ```
 
-Set the hourly rate to your actual Pod price in USD/hour, or omit it. The displayed loop-cost estimate excludes setup, warm-up, final transcoding, idle time and other billing charges. Local device resource samples are captured approximately twice per wall-clock second (not video second); unavailable metrics display N/A. All-track mode can show more skeletons but the HUD shows at most four individual cards.
+Set the hourly rate to your actual Pod price in USD/hour, or omit it. The optional benchmark JSON loop-cost estimate excludes setup, warm-up, final transcoding, idle time and other billing charges. Local device resource samples are captured approximately twice per wall-clock second (not video second); unavailable metrics display N/A. All-track mode can show more skeletons but the HUD shows at most four individual cards.
+
+### Experimental face/head geometry on RTMO-L
+
+The primary body model remains RTMO-L (performance mode). Face mode is opt-in, applies to up to four displayed slots, and uses local processing only. Before using authorized footage, review the upstream model/data terms and your research permissions, including cloud processing and face-crop output. Prepare and preflight using synthetic blank pixels:
+
+```bash
+python scripts/setup_face.py --preflight --device cuda --quality performance
+python main.py --input data/classroom.mp4 --model rtmo --quality performance --face --face-quality performance --max-subjects 4 --output outputs/trial_face_001
+```
+
+YuNet (pinned 2023mar weights) detects a face inside a pose-derived head ROI. The detector is CPU, and RTMPose-Face6-M runs on the requested CUDA device (256×256 input; 106 LaPa-format landmarks). The first run downloads the face model from OpenMMLab; preflight verifies its output shape and CUDA provider using blank pixels. No new pip dependency for an existing working installation. Face mode uses conservative spatial gates and rejects tiny face boxes (default source width/height at least 28 px) and ambiguous or overlapping duplicate associations. A missing face yields N/A, while the body skeleton/pose-motion graph can remain active. A missing body pose also removes the face observation: this is a pose-linked head observation, not an independent face tracker. Identity continuity is not guaranteed, and no face embeddings are computed.
+
+Yaw and pitch are experimental generic-template PnP estimates from detector landmark geometry, using assumed intrinsics and rejection for poor reprojection or inadequate face landmarks. Roll is a 2D eye-line angle. Values are N/A when invalid; none is a calibrated head-angle, gaze, emotion, or attention measurement. Face previews are composited in the same video and not written as separate files. They increase identifiability: use only appropriately authorized footage, do not upload raw or annotated video publicly. Retain or share output only under the approved research protocol. Face detector and landmark estimators add compute; benchmark body inference separately from total face-stage wall time and processing FPS.
+
+For an entirely synthetic render without any model download:
+```bash
+python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --face --max-seconds 2 --output outputs/smoke_face
+```
 
 ### Quality comparison
 
@@ -151,7 +170,7 @@ For research involving children, obtain appropriate permissions, apply data mini
 - v0.3: focus selector and observable 2D head geometry (this repo); action labels with dataset validation remain pending.
 - v0.4: refined per-individual HUD and local hardware resource/cost profiling (this repo).
 - v0.4.1: persistent slot layout, explicit missing poses and per-slot coverage (this repo).
-- v0.5: landmark quality and controlled temporal validation.
+- v0.5: optional pose-linked facial landmark and head-orientation prototype (this repo); controlled validation pending.
 - v1.0: demonstration release after empirical validation.
 
 See [upstream dependencies](docs/DEPENDENCIES.md). No upstream weights are bundled; project license and release terms are to be decided by JR-CORE.

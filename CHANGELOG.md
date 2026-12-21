@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+- Kept RTMO-L compatible; optional local YuNet + RTMPose-Face6 per-slot geometry.
+- Fresh face crops and landmark dots in both the slot cards and scene; approximate yaw/pitch and 2D roll, N/A on missed/weak geometry. No separate face images, identity matching or emotion inference.
+- Removed cost from video HUD; optional loop cost remains benchmark JSON only. Added face-stage latency and face coverage outputs.
+- Pinned detector setup with SHA-256 verification and blank-pixel model preflight; actual GPU face inference has not been validated by the author.
+- 25 local unit tests, synthetic face and dropout render passed.
+
 ## 0.4.1
 - Stable subject-card slots and slot colors, including when all observations are missing. Explicit WAITING/NO POSE/TRACKING; missing pose values N/A and historical traces have gaps.
 - New IDs replace only expired missing slots; optional lock retains first assigned IDs.

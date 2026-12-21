@@ -10,6 +10,7 @@ This is an observation tool, not a student assessment system. Before processing 
 - No names, face recognition, face embeddings, class ranking, emotional profiling, attention scoring, or automated decisions about individuals.
 - Track/subject/slot CSV exports contain timing and pose-motion indicators and therefore remain restricted research data. No raw facial landmarks exported in this version.
 - Resource telemetry (telemetry.csv) is sampled locally and not sent to an external analytics service by the sampler; it records device and process metrics only.
+- Optional face mode composites enlarged face crops and landmark dots into the annotated video, not separate crop files. Outputs can make subjects easier to identify and require restricted handling. Numeric face counts and approximate angles are exported, but not raw facial landmark arrays or face embeddings. Use appropriate permission covering processing of face geometry, cloud transfer, and client demonstrations.
 - No original audio in output.
 - Only share client examples if rights and permissions cover that sharing. Prefer authorized staged/de-identified demo footage.
 - Apply access control and retention/deletion policies approved by the researcher and institution.
