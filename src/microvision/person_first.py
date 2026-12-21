@@ -1,0 +1,178 @@
+"""Person-box-first short-lived tracking; no biometric or appearance ReID."""
+from dataclasses import dataclass
+import math
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+from .tracker import Track,Detection,make_detection,center,area,iou,pose_distance
+
+@dataclass
+class BoxDetection:
+    box: np.ndarray
+    confidence: float | None = None  # RTMLib YOLOX public API exposes boxes, not scores
+
+@dataclass
+class BoxTrack:
+    id: int
+    detection: BoxDetection
+    frame: int
+    velocity: np.ndarray
+    hits: int=1
+    consecutive_hits: int=1
+
+def valid_boxes(raw,shape):
+    h,w=shape[:2]
+    if raw is None:return []
+    a=np.asarray(raw,float)
+    if a.size==0:return []
+    if a.ndim!=2 or a.shape[1]<4:raise ValueError(f"Unexpected person boxes: {a.shape}")
+    out=[]
+    for row in a:
+        b=row[:4].copy()
+        if not np.isfinite(b).all():continue
+        b[::2]=np.clip(b[::2],0,w);b[1::2]=np.clip(b[1::2],0,h)
+        if b[2]-b[0]<12 or b[3]-b[1]<20:continue
+        out.append(BoxDetection(b))
+    return out
+
+class PersonBoxTracker:
+    """Motion + overlap association on detector boxes, independent of pose.
+    Reject ambiguous overlapping assignments instead of claiming identity.
+    """
+    def __init__(self,max_missing=48):
+        self.max_missing=max_missing;self.tracks={};self.next_id=1
+        self.ambiguous_detections=0
+
+    def update(self,detections,frame,fps):
+        self.tracks={k:t for k,t in self.tracks.items() if frame-t.frame<=self.max_missing}
+        tracks=list(self.tracks.values())
+        cost=np.full((len(tracks),len(detections)),1e6)
+        for i,t in enumerate(tracks):
+            dt=max(1,frame-t.frame)
+            prev=t.detection.box
+            pred=prev+np.tile(t.velocity*min(dt,15),2)
+            for j,d in enumerate(detections):
+                b=d.box;scale=max(prev[3]-prev[1],b[3]-b[1],30.)
+                dist=float(np.linalg.norm(center(pred)-center(b)))/scale
+                ov=iou(pred,b)
+                ar=min(area(b),area(prev))/max(area(b),area(prev),1.)
+                if (dist>.30+min(.17,.008*(dt-1)) and ov<.12) or ar<.20:continue
+                cost[i,j]=.53*(1-ov)+.32*min(dist,1)+.15*(1-ar)+min(.13,.008*(dt-1))
+        used=set();ambiguous=set();matched=[]
+        if cost.size:
+            ii,jj=linear_sum_assignment(cost)
+            for i,j in zip(ii,jj):
+                value=cost[i,j]
+                if value>.85:continue
+                t=tracks[i];d=detections[j]
+                rival=[k for k in range(len(tracks)) if k!=i and cost[k,j]<.85 and abs(cost[k,j]-value)<.045]
+                choices=[k for k in range(len(detections)) if k!=j and cost[i,k]<.85 and
+                         abs(cost[i,k]-value)<.055 and iou(d.box,detections[k].box)>.20]
+                if rival or choices:
+                    ambiguous.add(j);ambiguous.update(choices);continue
+                dt=max(1,frame-t.frame)
+                vel=(center(d.box)-center(t.detection.box))/dt
+                limit=.22*max(d.box[3]-d.box[1],30.)
+                speed=float(np.linalg.norm(vel))
+                if speed>limit:vel*=limit/speed
+                t.velocity=.4*t.velocity+.6*vel
+                t.detection=d;t.frame=frame;t.hits+=1
+                t.consecutive_hits=t.consecutive_hits+1 if dt==1 else 1
+                used.add(j);matched.append(t)
+        self.ambiguous_detections=len(ambiguous-used)
+        for j,d in enumerate(detections):
+            if j in used or j in ambiguous:continue
+            if any(cost[i,j]<.48 and iou(t.detection.box,d.box)>.50 for i,t in enumerate(tracks)):continue
+            t=BoxTrack(self.next_id,d,frame,np.zeros(2))
+            self.tracks[t.id]=t;self.next_id+=1;matched.append(t)
+        return sorted(matched,key=lambda t:t.id)
+
+class PersonPoseAssembler:
+    """Map independently estimated pose to the existing person-track ID.
+    Preserve box IDs when pose is unavailable; no pose measurements invented.
+    """
+    def __init__(self,threshold=.35):
+        self.threshold=threshold;self.previous={}
+
+    def assemble(self,frame,fps,selected,predictions):
+        ids={t.id for t in selected}
+        self.previous={k:v for k,v in self.previous.items() if k in ids and v.frame==frame-1}
+        observed=[];analysis=[]
+        for person in selected:
+            d=predictions.get(person.id)
+            b=person.detection.box.copy()
+            if d is None:
+                # Used only as a geometric face-search candidate; never counted as pose.
+                d=Detection(np.full((17,2),np.nan),np.zeros(17),b,0.)
+                analysis.append(Track(person.id,d,frame,person.velocity.copy()))
+                self.previous.pop(person.id,None)
+                continue
+            # Full detector box is the tracking/crop box, not a landmark extent.
+            d=Detection(d.points.copy(),d.scores.copy(),b,d.confidence)
+            motion=None
+            prev=self.previous.get(person.id)
+            if prev is not None:
+                dist=pose_distance(prev.detection,d,motion=True)
+                if dist is not None:
+                    raw=dist*fps
+                    motion=raw if prev.motion is None else .65*prev.motion+.35*raw
+            t=Track(person.id,d,frame,person.velocity.copy(),motion)
+            self.previous[person.id]=t
+            observed.append(t);analysis.append(t)
+        return observed,analysis
+
+def filter_pose(points,scores,box,threshold):
+    """Reject points projected far outside the tracked person's crop."""
+    p=np.asarray(points,float);s=np.asarray(scores,float).copy()
+    if p.shape!=(17,2) or s.shape!=(17,):return None
+    x1,y1,x2,y2=box;mx=.12*(x2-x1);my=.12*(y2-y1)
+    valid=(p[:,0]>=x1-mx)&(p[:,0]<=x2+mx)&(p[:,1]>=y1-my)&(p[:,1]<=y2+my)&np.isfinite(p).all(axis=1)
+    s[~valid]=0.
+    return make_detection(p,s,threshold)
+
+class PersonFirstBackend:
+    """Reuse pinned RTMLib YOLOX/RTMPose sessions, split detector from pose."""
+    def __init__(self,device,quality,threshold):
+        from .backend import PoseBackend
+        self._backend=PoseBackend(device,"rtmpose",quality,threshold)
+        self.detector=self._backend.engine.det_model
+        self.pose_model=self._backend.engine.pose_model
+        self.providers=self._backend.providers
+        self.threshold=threshold
+
+    def detect(self,frame):
+        return valid_boxes(self.detector(frame),frame.shape)
+
+    def pose(self,frame,selected):
+        if not selected:return {}  # RTMLib would otherwise run on the entire frame!
+        boxes=[t.detection.box.tolist() for t in selected]
+        points,scores=self.pose_model(frame,bboxes=boxes)
+        p,s=np.asarray(points),np.asarray(scores)
+        if p.shape!=(len(selected),17,2) or s.shape!=(len(selected),17):
+            raise RuntimeError(f"Unexpected selected pose output: {p.shape}, {s.shape}")
+        return {t.id:filter_pose(p[i],s[i],t.detection.box,self.threshold) for i,t in enumerate(selected)}
+
+    def preflight(self,frame):
+        # Blank-pixel shape/provider preflight; no actual training footage needed.
+        self.detect(frame)
+        h,w=frame.shape[:2]
+        b=BoxTrack(1,BoxDetection(np.array([w*.3,h*.2,w*.7,h*.8])),0,np.zeros(2))
+        self.pose(frame,[b])
+
+def synthetic_people(frame,idx,fps,dropouts):
+    from .cli import synthetic_detections
+    h,w=frame.shape[:2];base=synthetic_detections(frame,idx,fps)[0].points
+    people=[];sec=idx/fps
+    for j in range(6):
+        if dropouts and j==1 and .95<=sec<1.1:continue  # actual person-box dropout
+        factor=.82 if j<4 else .36
+        x=w*(.125+.25*j) if j<4 else w*(.36+.29*(j-4))
+        y=h*.49 if j<4 else h*.22
+        p=(base-base.mean(axis=0))*factor+np.array([x,y])
+        d=make_detection(p,np.ones(17))
+        b=BoxDetection(d.box.copy())
+        pose=None if dropouts and ((j==1 and .45<=sec<.8) or 1.25<=sec<1.5) else d
+        people.append((b,pose))
+    return people
+
+def synthetic_selected_poses(selected,people):
+    return {t.id:max(people,key=lambda v:iou(t.detection.box,v[0].box))[1] for t in selected} if people else {}

@@ -1,12 +1,13 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.7.0 • **Status:** Research prototype; v0.7 experimental visible facial geometry activity; actual accuracy and GPU performance pending validation.
+**Version:** 0.8.0 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.7
+## Implemented in v0.8
 
+- Optional person-first pipeline: track detector boxes for the full frame, lock up to four initially largest confirmed boxes, then estimate pose and face only for selected visible boxes.
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
 - Geometric short-term tracking and anonymous per-clip IDs (not face recognition).
 - 17-keypoint COCO-style body skeleton and confidence-filtered landmarks.
@@ -67,7 +68,7 @@ python main.py --input data/classroom.mp4 --max-subjects 4 --quality balanced --
 python main.py --input data/classroom.mp4 --max-subjects 4 --lock-subjects --output outputs/focus_locked
 ```
 
-### Upgrade an existing RunPod environment to v0.7
+### Upgrade an existing RunPod environment to v0.8
 
 ```bash
 cd /workspace/JRMicroVision
@@ -79,6 +80,24 @@ python main.py --input data/classroom.mp4 --model rtmo --quality performance --m
 
 Set the hourly rate to your actual Pod price in USD/hour, or omit it. The optional benchmark JSON loop-cost estimate excludes setup, warm-up, final transcoding, idle time and other billing charges. Local device resource samples are captured approximately twice per wall-clock second (not video second); unavailable metrics display N/A. All-track mode can show more skeletons but the HUD shows at most four individual cards.
 
+### Person-first tracking (v0.8 experimental)
+
+```bash
+cd /workspace/JRMicroVision
+git pull --ff-only
+source .venv/bin/activate
+python main.py --input data/classroom.mp4 --pipeline person-first \
+  --model rtmpose --quality performance --max-subjects 4 --stable \
+  --face --face-quality performance --facial-activity \
+  --output outputs/trial_person_first
+```
+
+This uses existing RTMLib 0.0.16 models: YOLOX-X full-frame person detection, independent short-term box/motion association for all detected people, then RTMPose-X on the selected person boxes only. RTMPose runs its own top-down crop/affine transform and returns coordinates in the source frame. Four slots fill from the largest currently confirmed boxes (three consecutive frames by default); after assignment, a larger newcomer does not displace a locked slot. The box detector's public API exposes coordinates but not confidence scores, so selection uses area alone. Unobserved person boxes remain missing; geometric reassociation expires after 1.6 s by default. Set `--no-lock-subjects` to allow replacement after the grace period. No biometric or appearance re-identification is used.
+
+A current person box keeps its ID visible even if pose estimation fails; face search may use an upper-body ROI if pose head landmarks are unavailable. Face association remains spatial and may be ambiguous or incorrect with overlapping people. Body and face observations can drop independently. The HUD displays person-box corner markers, `BOX LIVE` / `BOX LOST`, pose N/A, and separate detector / selected-pose / face timings. Held observations are not measurements. `slots.csv` adds `person_status`; `tracks.csv` adds separate person and pose status; `frames.csv` adds detector and selected-pose times/counts. Benchmark coverage is reported separately for person, pose and face.
+
+This mode is not guaranteed to prevent ID switches or increase FPS. It adds a full-frame detection stage but only runs pose for up to four selected people; test the same authorized clip against the unchanged RTMO-L pose-first baseline. First use may download YOLOX-X / RTMPose-X models; there are no new pip dependencies. Actual detector recall, attribution, tracking continuity and CUDA performance are unvalidated. Use permission-cleared footage, not a public repository or public output share.
+
 ### Experimental face/head geometry on RTMO-L
 
 The primary body model remains RTMO-L (performance mode). Face mode is opt-in, applies to up to four displayed slots, and uses local processing only. Before using authorized footage, review the upstream model/data terms and your research permissions, including cloud processing and face-crop output. Prepare and preflight using synthetic blank pixels:
@@ -88,7 +107,7 @@ python scripts/setup_face.py --preflight --device cuda --quality performance
 python main.py --input data/classroom.mp4 --model rtmo --quality performance --face --face-quality performance --max-subjects 4 --output outputs/trial_face_001
 ```
 
-YuNet (pinned 2023mar weights) detects a face inside a pose-derived head ROI. The detector is CPU, and RTMPose-Face6-M runs on the requested CUDA device (256×256 input; 106 LaPa-format landmarks). The first run downloads the face model from OpenMMLab; preflight verifies its output shape and CUDA provider using blank pixels. No new pip dependency for an existing working installation. Face mode uses conservative spatial gates and rejects tiny face boxes (default source width/height at least 28 px) and ambiguous or overlapping duplicate associations. A missing face yields N/A, while the body skeleton/pose-motion graph can remain active. A missing body pose also removes the face observation: this is a pose-linked head observation, not an independent face tracker. Identity continuity is not guaranteed, and no face embeddings are computed.
+YuNet (pinned 2023mar weights) detects a face inside a pose-derived head ROI. The detector is CPU, and RTMPose-Face6-M runs on the requested CUDA device (256×256 input; 106 LaPa-format landmarks). The first run downloads the face model from OpenMMLab; preflight verifies its output shape and CUDA provider using blank pixels. No new pip dependency for an existing working installation. Face mode uses conservative spatial gates and rejects tiny face boxes (default source width/height at least 28 px) and ambiguous or overlapping duplicate associations. A missing face yields N/A, while the body skeleton/pose-motion graph can remain active. In the pose-first baseline, a missing body pose also removes the face observation: it is a pose-linked head observation, not an independent face tracker. In person-first mode, face search can use a current person box even when pose is missing. Identity continuity is not guaranteed, and no face embeddings are computed.
 
 Yaw and pitch are experimental generic-template PnP estimates from detector landmark geometry, using assumed intrinsics and rejection for poor reprojection or inadequate face landmarks. Roll is a 2D eye-line angle. Values are N/A when invalid; none is a calibrated head-angle, gaze, emotion, or attention measurement. Face previews are composited in the same video and not written as separate files. They increase identifiability: use only appropriately authorized footage, do not upload raw or annotated video publicly. Retain or share output only under the approved research protocol. Face detector and landmark estimators add compute; benchmark body inference separately from total face-stage wall time and processing FPS.
 
@@ -208,7 +227,8 @@ For research involving children, obtain appropriate permissions, apply data mini
 - v0.4.1: persistent slot layout, explicit missing poses and per-slot coverage (this repo).
 - v0.5: optional pose-linked facial landmark and head-orientation prototype (this repo).
 - v0.6: opt-in temporal stability profile, bounded visual carry-over, and explicit dropout reporting (this repo).
-- v0.7: compact video HUD and optional descriptive facial landmark deformation signal (this repo); real footage validation pending.
+- v0.7: compact video HUD and optional descriptive facial landmark deformation signal.
+- v0.8: optional person-box-first tracking and selected-body crops; real footage validation pending.
 - v1.0: demonstration release after empirical validation.
 
 See [upstream dependencies](docs/DEPENDENCIES.md). No upstream weights are bundled; project license and release terms are to be decided by JR-CORE.

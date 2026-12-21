@@ -55,6 +55,19 @@ def head_roi(track,shape,threshold=.35):
     roi=clip_box((* (center-side/2),* (center+side/2)),w,h)
     return (roi,anchor) if roi is not None else None
 
+def person_box_head_roi(track,shape):
+    """Broad upper-body search hint for a current detector box without pose.
+    This is spatial only; ambiguous faces must be rejected by detector gates.
+    """
+    x1,y1,x2,y2=track.detection.box
+    width=x2-x1;height=y2-y1
+    if width<12 or height<20:return None
+    anchor=np.array([(x1+x2)/2,y1+min(.18*height,.42*width)])
+    side=max(width*1.12,height*.45,40.)
+    c=np.array([(x1+x2)/2,y1+side*.40])
+    roi=clip_box((c[0]-side/2,c[1]-side/2,c[0]+side/2,c[1]+side/2),shape[1],shape[0])
+    return (roi,anchor) if roi is not None else None
+
 def box_iou(a,b):
     x=max(0,min(a[2],b[2])-max(a[0],b[0]))
     y=max(0,min(a[3],b[3])-max(a[1],b[1]))
@@ -140,7 +153,7 @@ class FaceBackend:
         if np.asarray(p).shape!=(1,106,2) or np.asarray(s).shape!=(1,106):
             raise RuntimeError(f"Unexpected face landmark output: {np.asarray(p).shape}, {np.asarray(s).shape}")
 
-    def infer(self,frame,tracks,body_threshold,frame_index=None):
+    def infer(self,frame,tracks,body_threshold,frame_index=None,person_first=False):
         candidates=[]
         active_ids={t.id for t in tracks}
         # A very short previous spatial ROI is a detector search hint only,
@@ -161,6 +174,7 @@ class FaceBackend:
                     anchor=np.array([(old_box[0]+old_box[2])/2,(old_box[1]+old_box[3])/2])+shift
                     roi=clip_box((anchor[0]-side,anchor[1]-side,anchor[0]+side,anchor[1]+side),frame.shape[1],frame.shape[0])
                     if roi is not None:data=(roi,anchor)
+            if data is None and person_first:data=person_box_head_roi(t,frame.shape)
             if data is None:continue
             roi,anchor=data
             x1,y1,x2,y2=roi
@@ -168,6 +182,11 @@ class FaceBackend:
             _,rows=self.det.detect(crop)
             if rows is None:continue
             options=[c for r in rows if (c:=candidate_from_yunet(r,roi,anchor,self.min_face_px,frame.shape)) is not None]
+            if person_first:
+                # Require a candidate inside the current person's detector box.
+                b=t.detection.box
+                xy=lambda c:((c[1][0]+c[1][2])/2,(c[1][1]+c[1][3])/2)
+                options=[c for c in options if b[0]<=xy(c)[0]<=b[2] and b[1]<=xy(c)[1]<=b[3]]
             options.sort(key=lambda c:c[0])
             if not options or (len(options)>1 and options[1][0]-options[0][0]<.10):continue
             candidates.append((options[0],t.id))
@@ -192,12 +211,13 @@ class FaceBackend:
                 self.hints[id_]=(frame_index,box,by_id[id_].detection)
         return result
 
-def synthetic_faces(frame,tracks,idx):
+def synthetic_faces(frame,tracks,idx,person_first=False):
     """Synthetic-only geometry for HUD tests; never read a real face model."""
     out={}
     for t in tracks:
         if (idx//8)%3==1 and t.id==2:continue
         data=head_roi(t,frame.shape,.35)
+        if data is None and person_first:data=person_box_head_roi(t,frame.shape)
         if data is None:continue
         _,anchor=data;cx,cy=anchor
         b=clip_box((cx-37,cy-38,cx+37,cy+42),frame.shape[1],frame.shape[0])

@@ -57,3 +57,28 @@ jobs:
           assert ok and frame.shape[:2]==(720,1280)
           print("Verified synthetic-video pipeline.")
           PY
+      - run: python main.py --input data/synthetic_smoke.mp4 --smoke-dropouts --pipeline person-first --model rtmpose --quality performance --face --stable --facial-activity --max-seconds 2 --no-h264 --output outputs/ci_person_first
+      - name: Verify person-first independent dropouts
+        run: |
+          python - <<'PY'
+          import json, csv, cv2
+          from pathlib import Path
+          root=Path('outputs/ci_person_first')
+          meta=json.loads((root/'benchmark.json').read_text())
+          assert meta['synthetic_smoke_test'] and meta['frames_processed']==60
+          assert meta['tracking_basis']=='person_detector_box' and meta['max_selected_person_tracks']==4
+          rows=list(csv.DictReader((root/'slots.csv').open()))
+          assert len(rows)==240 and all(None not in r for r in rows)
+          for i in range(2,60):
+              assert [r['track_id'] for r in rows if int(r['frame'])==i]==['1','2','3','4']
+          assert any(r['person_status']=='observed' and r['status']=='missing' and r['face_status']=='detected' for r in rows)
+          assert any(r['person_status']=='missing' and r['track_id']=='2' for r in rows)
+          assert all(r['face_status']!='detected' and r['status']!='observed' for r in rows if r['person_status']!='observed')
+          tr=list(csv.DictReader((root/'tracks.csv').open()))
+          assert all(not r['keypoint_mean_confidence'] and not r['relative_pose_motion_per_s'] for r in tr if r['pose_status']=='missing')
+          assert all(None not in r for r in tr)
+          assert all(0<=r['person_observed_fraction_when_assigned']<=1 for r in meta['person_observation_coverage'])
+          cap=cv2.VideoCapture(str(root/meta['video']));ok,frame=cap.read();cap.release()
+          assert ok and frame.shape[:2]==(720,1280)
+          print('Verified independent synthetic person, pose and face observations.')
+          PY

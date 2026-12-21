@@ -30,7 +30,7 @@ class FocusSelector:
                 if id_ is not None and id_ not in visible
                 and frame-self.selected[id_]>self.grace)
         candidates=[t for t in tracks if t.id not in self.selected and getattr(t,'consecutive_hits',1)>=self.min_hits]
-        candidates.sort(key=lambda t:(-area(t.detection.box)*t.detection.confidence,t.id))
+        candidates.sort(key=lambda t:(-area(t.detection.box)*(t.detection.confidence if t.detection.confidence is not None else 1.),t.id))
         picked=sorted(candidates[:len(available)],key=lambda t:t.id)
         for i,t in zip(available,picked):
             previous=self.slots[i]

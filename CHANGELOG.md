@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.0
+- Optional person-first mode: YOLOX person boxes, motion/IoU association for all boxes, initially largest confirmed subject slots locked, RTMPose only on selected boxes.
+- Independent person/pose/face observation status, spatial face search when pose is missing, box corner markers and separate stage times.
+- No biometric or appearance re-identification, no emotion inference. RTMO-L pose-first remains available.
+- 44 local unit tests and synthetic independent-dropout / baseline rendering passed; real tracking and CUDA performance unverified.
+
 ## 0.7.0
 - Compact hardware parameter strip and redesigned four subject cards, preserving source-video overlay only.
 - Optional facial activity bar (short-window non-rigid landmark displacement in percent of visible face-box width). No emotion categories, emotion intensity, attention or engagement scoring.
