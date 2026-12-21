@@ -1,11 +1,11 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.10.0 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
+**Version:** 0.11.0 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.10
+## Implemented in v0.11
 
 - Optional person-first pipeline: track detector boxes for the full frame, lock up to four initially largest confirmed boxes, then estimate pose and face only for selected visible boxes.
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
@@ -92,13 +92,38 @@ python main.py --input data/classroom.mp4 --pipeline person-first \
   --output outputs/trial_person_first
 ```
 
-This uses existing RTMLib 0.0.16 models: YOLOX-X full-frame person detection, independent short-term box/motion association for all detected people, then RTMPose-X on the selected person boxes only. RTMPose runs its own top-down crop/affine transform and returns coordinates in the source frame. Since v0.8.1, retain the genuine detector confidence from the pinned YOLOX output: score is the exported NMS confidence, or objectness times person probability for a raw YOLOX head. By default, collect one second of box observations before assigning four slots. Rank by median of box area × square root of confidence, mildly weighted by observation coverage (0.7 + 0.3 × observed fraction). Require at least three observations in stable mode and recent visibility; a short dropout just at selection does not disqualify the subject. After assignment, a larger newcomer does not displace a locked slot. The default threshold is 0.40; embedded model NMS/thresholds can still suppress detections before this filter. These scores are detector scores, not calibrated probabilities of identity or distance. Unobserved person boxes remain missing; geometric reassociation expires after 1.6 s by default. Set `--no-lock-subjects` to allow replacement after the grace period. No biometric or appearance re-identification is used.
+This uses existing RTMLib 0.0.16 models: YOLOX-X full-frame person detection, independent short-term box/motion association for all detected people, then RTMPose-X on the selected person boxes only. RTMPose runs its own top-down crop/affine transform and returns coordinates in the source frame. Since v0.8.1, retain the genuine detector confidence from the pinned YOLOX output: score is the exported NMS confidence, or objectness times person probability for a raw YOLOX head. By default, collect one second of box observations before assigning four slots. Rank by median of box area × square root of confidence, mildly weighted by observation coverage (0.7 + 0.3 × observed fraction). Require at least three observations in stable mode and recent visibility; a short dropout just at selection does not disqualify the subject. After assignment, a larger newcomer does not displace a locked slot. The default threshold is 0.40; embedded model NMS/thresholds can still suppress detections before this filter. These scores are detector scores, not calibrated probabilities of identity or distance. Unobserved person boxes remain missing; in v0.11 person-first cascade stable mode, geometric reassociation expires after 0.8 s by default (legacy stable mode: 1.6 s). Set `--no-lock-subjects` to allow replacement after the grace period. No biometric or appearance re-identification is used.
 
 A current person box keeps its ID visible even if pose estimation fails; face search may use an upper-body ROI if pose head landmarks are unavailable. Face association remains spatial and may be ambiguous or incorrect with overlapping people. Body and face observations can drop independently. The HUD displays person-box corner markers, `BOX LIVE` / `BOX LOST`, pose N/A, and separate detector / selected-pose / face timings. Held observations are not measurements. `slots.csv` adds `person_status`; `tracks.csv` adds separate person and pose status; `frames.csv` adds detector and selected-pose times/counts. Benchmark coverage is reported separately for person, pose and face.
 
 For diagnosis, add `--show-person-candidates --person-conf 0.40 --focus-init-seconds 1.5`. Unselected detections appear in gray with track ID (or unmatched), confidence and image-area percentage; selected IDs show confidence on their tag. `persons.csv` records post-detector boxes, confidence, area, association and selection, not ground truth. If a foreground person has a gray box, investigate ranking/association; if there is no box, investigate detector recall, occlusion or upstream NMS. Lowering the confidence threshold may help raw detections but can admit false positives and cannot recover boxes already suppressed by embedded NMS. The initial observation window delays pose/face processing; it is not a change to the source frame rate.
 
 This mode is not guaranteed to prevent ID switches or increase FPS. It adds a full-frame detection stage but only runs pose for up to four selected people; test the same authorized clip against the unchanged RTMO-L pose-first baseline. First use may download YOLOX-X / RTMPose-X models; there are no new pip dependencies. Actual detector recall, attribution, tracking continuity and CUDA performance are unvalidated. Use permission-cleared footage, not a public repository or public output share.
+
+### Tracking stability (v0.11)
+
+Person-first now defaults to `--person-tracker cascade`, a custom conservative confidence-cascade association (not an upstream ByteTrack/OC-SORT implementation). It tracks all accepted detector candidates, with up to four fixed analysis slots. High confidence (default 0.40) may seed a trajectory; lower confidence (default 0.15) may only update a recent confirmed trajectory with strong spatial agreement. The focus ranking uses strong observations only. If the detector export has already suppressed weak boxes, recovery cannot restore them.
+
+Motion prediction is capped at 0.25 s, geometric gates tighten after missing observations, and close competing or merged boxes are rejected. Short ambiguous gaps can recover only with a unique match. Persistent ambiguity (~0.35 s) retires the path; the locked slot remains missing instead of silently following someone else. Cached visual holds are invalidated during ambiguous association. Motion-only tracking cannot guarantee continuity when paths cross or a person disappears; no appearance or face recognition, no cross-video matching, and no predicted poses or faces enter measurements.
+
+Run an A/B experiment using the same permission-cleared local clip, configuration and output length:
+
+```bash
+git pull --ff-only
+source .venv/bin/activate
+python main.py --input data/classroom.mp4 --pipeline person-first --person-tracker cascade \
+  --person-conf 0.40 --person-low-conf 0.15 --focus-init-seconds 1.5 \
+  --max-subjects 4 --stable --lock-subjects --quality performance \
+  --face --face-quality performance --facial-activity --facial-geometry \
+  --parallel-workers 4 --async-write --max-seconds 30 \
+  --output outputs/trial_tracking_v011
+```
+
+Repeat with `--person-tracker legacy` and a fresh output path to compare the v0.10 association. For an association-only test, omit face and facial-geometry/activity flags in both runs. Add `--show-person-candidates` for visual debugging (can increase overlay cost). Only set `--no-lock-subjects` if you explicitly want new track IDs to replace long-absent slots; the new ID is a different trajectory, not recognition of the previous person.
+
+Review `persons.csv` for high/weak matches, rejected candidates and ambiguity; `slots.csv` for observed/weak_match/missing/ambiguous; `benchmark.json` for event diagnostics and per-slot coverage; and `profile.csv` for timing. These are diagnostics, not measured ID-switch counts, which require annotated ground truth. Compare the same clips with visually inspected trajectory annotations and quantify missing observations as well as ID switches.
+
+Local synthetic validation: 69 unit tests and two 60-frame CPU smoke runs (cascade and legacy). In a deliberately introduced 9-frame confidence dip, one locked slot had 49/49 person observations in cascade versus 40/49 in legacy; both retained four locked slots. This is a controlled synthetic geometry test, **not** evidence of real classroom accuracy or RTX throughput. Face model, landmark model, analysis and visual design are unchanged.
 
 ### Visible facial geometry (v0.10 experimental)
 

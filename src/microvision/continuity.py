@@ -27,6 +27,11 @@ class VisualContinuity:
         self.body_hold={}
         self.face_hold={}
 
+    def invalidate(self,ids):
+        """Discard display caches when track association is ambiguous."""
+        for key in ids:
+            self.body.pop(key,None);self.face.pop(key,None);self.face_tiles.pop(key,None)
+
     def update(self,frame,tracks,faces,slot_ids):
         selected={i for i in slot_ids if i is not None}
         current={t.id:t for t in tracks}

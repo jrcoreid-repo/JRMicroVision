@@ -49,10 +49,11 @@ class ForegroundFocusSelector(FocusSelector):
     Area is the primary signal; detector confidence only mildly weights it.
     A brief detection gap at selection must not let a background box jump ahead.
     """
-    def __init__(self,limit=4,grace_frames=60,lock=True,min_hits=3,warmup_frames=30,recent_frames=10):
+    def __init__(self,limit=4,grace_frames=60,lock=True,min_hits=3,warmup_frames=30,recent_frames=10,min_confidence=0.):
         super().__init__(limit,grace_frames,lock,min_hits)
         self.warmup=max(1,warmup_frames)
         self.recent=max(1,recent_frames)
+        self.min_confidence=min_confidence
         self.samples={}
         self.scores={}
         self.start=None
@@ -66,7 +67,7 @@ class ForegroundFocusSelector(FocusSelector):
             confidence=t.detection.confidence
             # Real scored detector output is expected. Unknown scores are
             # excluded rather than silently equal to 100% confidence.
-            if confidence is None:continue
+            if confidence is None or confidence<self.min_confidence:continue
             self.samples.setdefault(t.id,[]).append((frame,area(t.detection.box)*np.sqrt(confidence)))
         cutoff=frame-self.warmup+1
         self.samples={id_:[(fi,v) for fi,v in obs if fi>=cutoff] for id_,obs in self.samples.items()}

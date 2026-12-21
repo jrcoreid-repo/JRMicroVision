@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0
+- Default person-first confidence cascade: strong boxes may start local paths; weak boxes may recover confirmed recent paths only. Vectorized motion/IoU/scale gates, tight gap association, merged-box and near-tie rejection. Legacy tracker available for A/B.
+- Locked subject slots stay missing after trajectory retirement; ambiguous visual holds are invalidated. No appearance, facial identity or cross-clip association. New association diagnostics distinguish low-score matches and uncertainty from true observations. Default stable geometric lifetime reduced to 0.8 seconds for cascade.
+- 69 local unit tests and two 60-frame CPU synthetic smoke tests passed; one controlled confidence-drop slot improved from 40/49 to 49/49 observed frames. Not a real classroom or CUDA benchmark. Face/pose models unchanged.
+
 ## 0.10.0
 - Optional facial geometry: lip corner lift, mouth gap, and temporary-reference brow movement. Four bars describe measurements in percent of observed inter-eye distance; no emotion or FACS/AU classification.
 - Fresh landmark/angle/scale validation and explicit missing values, with geometric flags and restricted CSV + coverage. Existing pose/face models and parallel processing unchanged.

@@ -30,7 +30,9 @@ def args_parser():
     p.add_argument("--max-seconds",type=float,default=None,help="Limit clip length for affordable experiments")
     p.add_argument("--fps",type=float,default=None,help="Override source FPS only when necessary")
     p.add_argument("--max-subjects",type=int,default=None,help="Limit focused tracks; 0 = all tracks")
-    p.add_argument("--person-conf",type=float,default=None,help="Minimum actual YOLOX confidence in person-first mode")
+    p.add_argument("--person-tracker",choices=["cascade","legacy"],default=None,help="Person-first box association: confidence cascade (default) or v0.10 legacy for A/B")
+    p.add_argument("--person-low-conf",type=float,default=None,help="Low detector score for recovery only, never starts an ID")
+    p.add_argument("--person-conf",type=float,default=None,help="Strong YOLOX confidence for new tracks in person-first mode")
     p.add_argument("--focus-init-seconds",type=float,default=None,help="Initial person-first observation window before locking four slots")
     p.add_argument("--show-person-candidates",action=argparse.BooleanOptionalAction,default=None,help="Diagnostic overlay of unselected detector boxes and confidence")
     p.add_argument("--focus-grace-seconds",type=float,default=None,help="How long a missing ID reserves its display slot before replacement")
@@ -118,13 +120,19 @@ def main():
     print(f"Crop workers: {cfg['parallel_workers']} | OpenCV threads: {cv2.getNumThreads()} | async writer: {cfg['async_write']}")
     from .parallel import CropWorkers,OrderedVideoWriter
     workers=CropWorkers(cfg["parallel_workers"])
+    cfg.setdefault("person_tracker","cascade")
     cfg.setdefault("person_conf",.40)
     cfg.setdefault("focus_init_seconds",1.0)
     cfg.setdefault("show_person_candidates",False)
-    for name in ("person_conf","focus_init_seconds","show_person_candidates"):
+    for name in ("person_tracker","person_conf","focus_init_seconds","show_person_candidates","person_low_conf"):
         if getattr(args,name) is not None:cfg[name]=getattr(args,name)
     if not math.isfinite(cfg["person_conf"]) or not .05<=cfg["person_conf"]<=.99:
         raise SystemExit("--person-conf must be between 0.05 and 0.99")
+    cfg.setdefault("person_low_conf",min(.15,cfg["person_conf"]))
+    if cfg["person_tracker"] not in ("cascade","legacy") or not math.isfinite(cfg["person_low_conf"]) or not .01<=cfg["person_low_conf"]<=cfg["person_conf"]:
+        raise SystemExit("--person-low-conf must be between 0.01 and --person-conf")
+    cascade=person_first and cfg["person_tracker"]=="cascade"
+    detector_floor=cfg["person_low_conf"] if cascade else cfg["person_conf"]
     if not math.isfinite(cfg["focus_init_seconds"]) or not 0<=cfg["focus_init_seconds"]<=10:
         raise SystemExit("--focus-init-seconds must be between 0 and 10")
     cfg.setdefault("max_subjects",4)
@@ -145,7 +153,7 @@ def main():
     if cfg["stable"]:
         # Lock the first confirmed slots by default; explicit CLI overrides still win.
         cfg["lock_subjects"]=True
-        cfg["max_missing_seconds"]=1.6
+        cfg["max_missing_seconds"]=.8 if cascade else 1.6
         cfg["focus_grace_seconds"]=2.0
     for name in ("max_subjects","lock_subjects","show_head","focus_grace_seconds","max_missing_seconds","face","face_quality","min_face_px","visual_hold_seconds","face_det_threshold","facial_activity","facial_geometry"):
         if getattr(args,name) is not None:
@@ -196,12 +204,12 @@ def main():
         raise SystemExit("Input contains no readable video frames")
     h,w=frame.shape[:2]
     if person_first:
-        from .person_first import PersonFirstBackend,PersonBoxTracker,PersonPoseAssembler,synthetic_people,synthetic_selected_poses
+        from .person_first import PersonFirstBackend,PersonBoxTracker,ConfidenceCascadeTracker,PersonPoseAssembler,synthetic_people,synthetic_selected_poses
     if not args.smoke:
         from .backend import PoseBackend
         print(f"Loading model: {cfg['model']} [{cfg['quality']}] on {cfg['device']}")
         if person_first:
-            engine=PersonFirstBackend(cfg["device"],cfg["quality"],float(cfg["keypoint_threshold"]),cfg["person_conf"],workers=workers)
+            engine=PersonFirstBackend(cfg["device"],cfg["quality"],float(cfg["keypoint_threshold"]),detector_floor,workers=workers)
             print("Person-first detector / pose preflight on blank pixels (excluded from timing)")
             engine.preflight(np.zeros_like(frame))
         else:
@@ -221,12 +229,12 @@ def main():
             face_engine.preflight()
             print("Face model providers:",face_engine.providers)
     max_missing=max(1,round(fps*cfg["max_missing_seconds"]))
-    tracker=PersonBoxTracker(max_missing=max_missing) if person_first else (StableTracker(max_missing=max_missing,threshold=cfg["keypoint_threshold"]) if cfg["stable"] else Tracker(max_missing=max_missing))
+    tracker=(ConfidenceCascadeTracker(max_missing,cfg["person_conf"],cfg["person_low_conf"]) if cascade else PersonBoxTracker(max_missing=max_missing)) if person_first else (StableTracker(max_missing=max_missing,threshold=cfg["keypoint_threshold"]) if cfg["stable"] else Tracker(max_missing=max_missing))
     assembler=PersonPoseAssembler(cfg["keypoint_threshold"]) if person_first else None
     focus=FocusSelector(cfg["max_subjects"],round(fps*cfg["focus_grace_seconds"]),cfg["lock_subjects"],min_hits=3 if cfg["stable"] else 1)
     if person_first:
         focus=ForegroundFocusSelector(cfg["max_subjects"],round(fps*cfg["focus_grace_seconds"]),cfg["lock_subjects"],
-            min_hits=3 if cfg["stable"] else 1,warmup_frames=max(3 if cfg["stable"] else 1,round(cfg["focus_init_seconds"]*fps)),recent_frames=min(max_missing,max(1,round(.35*fps))))
+            min_hits=3 if cfg["stable"] else 1,warmup_frames=max(3 if cfg["stable"] else 1,round(cfg["focus_init_seconds"]*fps)),recent_frames=min(max_missing,max(1,round(.35*fps))),min_confidence=cfg["person_conf"] if cascade else 0.)
     visual=None
     if cfg["stable"] or cfg["visual_hold_seconds"]>0:
         from .continuity import VisualContinuity
@@ -270,6 +278,8 @@ def main():
     slot_body_holds=[0]*len(focus.slots)
     slot_face_holds=[0]*len(focus.slots)
     ambiguous_total=0
+    slot_uncertain=[0]*len(focus.slots)
+    slot_weak=[0]*len(focus.slots)
     detected_counts=[]
     observed_ids=set()
     sampler=ResourceSampler(interval=.5,gpu=cfg["device"]=="cuda" and not args.smoke).start()
@@ -294,7 +304,7 @@ def main():
                 face_detection_ms=None;face_landmark_ms=None
                 if person_first:
                     fake=synthetic_people(frame,idx,fps,args.smoke_dropouts) if args.smoke else None
-                    detected=[d for d,_ in fake if d.confidence>=cfg["person_conf"]] if args.smoke else engine.detect(frame)
+                    detected=[d for d,_ in fake if d.confidence>=detector_floor] if args.smoke else engine.detect(frame)
                     det_ms=(time.perf_counter()-t0)*1000
                     all_tracks=tracker.update(detected,idx,fps)
                     person_active=focus.update(all_tracks,idx)
@@ -306,7 +316,7 @@ def main():
                         id_=matched.get(id(d));slot=slots_by_id.get(id_)
                         pc.writerow([idx,f"{timestamp:.4f}","" if id_ is None else id_,"" if slot is None else slot,
                             f"{d.confidence:.4f}",*(f"{v:.2f}" for v in d.box),f"{area(d.box):.2f}",
-                            "" if id_ not in focus.scores else f"{focus.scores[id_]:.2f}","unmatched" if id_ is None else "matched"])
+                            "" if id_ not in focus.scores else f"{focus.scores[id_]:.2f}",tracker.status.get(id(d),"unmatched") if cascade else ("unmatched" if id_ is None else "matched")])
                         if slot is None:person_candidates.append((d,id_))
                     p0=time.perf_counter()
                     tracking_ms=(p0-t0)*1000-det_ms
@@ -326,6 +336,9 @@ def main():
                     observed_ids.update(t.id for t in active)
                     tracking_ms=(time.perf_counter()-t0)*1000-infer_ms
                 ambiguous_total+=getattr(tracker,"ambiguous_detections",0)
+                uncertain=getattr(tracker,"uncertain_ids",set())
+                if visual and uncertain:
+                    visual.invalidate(uncertain)  # do not hold a possibly wrong subject through a crossing
                 faces={}
                 face_stage_ms=None
                 if cfg["face"]:
@@ -347,6 +360,7 @@ def main():
                 render_tracks,render_faces=visual.update(idx,active,faces,focus.slots) if visual else (active,faces)
                 active_ids={t.id for t in active}
                 person_ids={t.id for t in person_active} if person_first else active_ids
+                weak_ids={t.id for t in person_active if tracker.status.get(id(t.detection))=="weak_match"} if cascade else set()
                 for j,id_ in enumerate(focus.slots):
                     assigned=id_ is not None
                     observed=assigned and id_ in active_ids
@@ -354,6 +368,8 @@ def main():
                     slot_observed[j]+=int(observed)
                     person_observed=id_ in person_ids
                     slot_person_observed[j]+=int(person_observed)
+                    slot_uncertain[j]+=int(id_ in uncertain)
+                    slot_weak[j]+=int(id_ in weak_ids)
                     face=faces.get(id_)
                     slot_faces[j]+=int(face is not None)
                     slot_faces_with_pose[j]+=int(face is not None and observed)
@@ -369,7 +385,7 @@ def main():
                         gc.writerow([idx,f"{timestamp:.4f}",j+1,id_ if assigned else "",*(f"{gv[k]:.4f}" if k in gv else "" for k in METRICS),geometry.reasons.get(id_,"UNASSIGNED"),";".join(geometry.signals.get(id_,[]))])
                     sc.writerow([idx,f"{timestamp:.4f}",j+1,id_ if assigned else "",
                                  "observed" if observed else ("missing" if assigned else "unassigned"),
-                                 ("detected" if face is not None else ("missing" if person_observed else ("no_person" if person_first else "no_pose"))) if cfg["face"] and j<4 else "disabled",int(body_hold),int(face_hold),"" if value is None else f"{value:.4f}",change_reasons.get(id_,"unassigned" if id_ is None else "disabled"),("observed" if person_observed else ("missing" if assigned else "unassigned")) if person_first else "not_used"])
+                                 ("detected" if face is not None else ("missing" if person_observed else ("no_person" if person_first else "no_pose"))) if cfg["face"] and j<4 else "disabled",int(body_hold),int(face_hold),"" if value is None else f"{value:.4f}",change_reasons.get(id_,"unassigned" if id_ is None else "disabled"),("weak_match" if id_ in weak_ids else ("observed" if person_observed else ("ambiguous" if id_ in uncertain else ("missing" if assigned else "unassigned")))) if person_first else "not_used"])
                 heads={t.id:head_observation(t,cfg["keypoint_threshold"]) for t in active} if cfg["show_head"] else {}
                 # In face mode suppress the old body eye-line fallback, so no weak
                 # body-based head values are silently substituted during face loss.
@@ -506,6 +522,9 @@ def main():
              "person_focus_ranking":"median(area_px2 * sqrt(detector_confidence)) * (0.7 + 0.3 * observation_fraction)" if person_first else None,
              "person_focus_initial_frames":focus.warmup if person_first else None,
              "tracking_basis":"person_detector_box" if person_first else "pose_landmarks",
+             "person_tracker_events":tracker.totals if cascade else None,
+             "association_by_slot":[{"slot":j+1,"weak_match_frames":w,"ambiguous_frames":a} for j,(w,a) in enumerate(zip(slot_weak,slot_uncertain))] if cascade else [],
+             "association_note":"Association counters are diagnostics, not ground-truth ID-switch or accuracy metrics." if cascade else None,
              "unique_track_ids_assigned":tracker.next_id-1,
              "ambiguous_detection_observations":ambiguous_total,
              "visual_hold_frames_by_slot":[{"slot":j+1,"body_hold_frames":a,"face_hold_frames":b} for j,(a,b) in enumerate(zip(slot_body_holds,slot_face_holds))],
