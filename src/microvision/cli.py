@@ -17,6 +17,20 @@ ROOT=Path(__file__).resolve().parents[2]
 
 def args_parser():
     p=argparse.ArgumentParser(description="JR-CORE MicroVision PoC: annotate local video, record throughput")
+    p.add_argument("--mode",choices=["individual","classroom"],default="individual",help="Whole-class anonymous aggregate or existing four-slot pipeline")
+    p.add_argument("--classroom-tiles",type=int,choices=[1,2,3],default=2,help="1 full frame, or full frame plus NxN overlapping tiles")
+    p.add_argument("--classroom-enhance",choices=["none","contrast","denoise"],default="contrast",help="Detection-only luma preprocessing; never applied to motion or original display")
+    p.add_argument("--classroom-upscale",type=int,choices=[1,2],default=2,help="Face detection crop upscale, no invented details")
+    p.add_argument("--classroom-face-threshold",type=float,default=.60)
+    p.add_argument("--classroom-landmarks",action="store_true",help="Aggregate valid original-frame Face6 landmark sets, not per-ID geometry")
+    p.add_argument("--classroom-flow",choices=["dis","raft"],default="dis",help="DIS baseline or optional torchvision RAFT-Large")
+    p.add_argument("--classroom-flow-size",type=int,choices=[480,640,960],default=640)
+    p.add_argument("--classroom-motion-threshold",type=float,default=.30,help="Moving pixel threshold: percent image diagonal per second")
+    p.add_argument("--classroom-heatmap-max",type=float,default=20.,help="Fixed color saturation in moving-pixel percent (raw CSV always 0–100)")
+    p.add_argument("--classroom-debug-detections",action="store_true",help="Draw only current anonymous body skeletons and face boxes for visual validation")
+    p.add_argument("--classroom-grid",type=int,nargs=2,default=[4,3],metavar=("COLS","ROWS"))
+    p.add_argument("--classroom-roi",type=float,nargs=4,default=[0,0,1,1],metavar=("X1","Y1","X2","Y2"),help="Normalized region to analyze, e.g. crop static watermark")
+    p.add_argument("--classroom-parallel",action=argparse.BooleanOptionalAction,default=True,help="Concurrent independent pose, face and flow branches")
     p.add_argument("--input",required=True,help="Local MP4/MOV/AVI; do not commit student footage")
     p.add_argument("--output",default=None,help="New output directory (must not exist)")
     p.add_argument("--config",default=str(ROOT/"configs/default.json"))
@@ -88,6 +102,9 @@ def synthetic_dropout_detections(frame,fi,fps):
 def main():
     args=args_parser().parse_args()
     if args.smoke_dropouts:args.smoke=True
+    if args.mode=="classroom":
+        from .classroom import run
+        return run(args,json.loads(Path(args.config).read_text()))
     import cv2
     from .tracker import Tracker,StableTracker
     from .individual import IndividualHistory

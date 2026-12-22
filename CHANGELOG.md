@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.0
+- New opt-in whole-class mode: uncapped full-frame and overlapping tile RTMO body + independent YuNet face observations, optional original-pixel Face6 validity counts, detection-only luma contrast/denoise and interpolation. Individual mode preserved.
+- DIS baseline and optional torchvision RAFT-Large flow; local temporal-change gate reduces flow propagation into static regions. Coarse fixed-scale movement heatmap, aggregate timeline, anonymous debug drawings, GPU telemetry and aggregate CSV. No persistent IDs, affect, attention or engagement classification.
+- 84 local unit tests; synthetic 60-frame video with six pose observations, 720 zone rows and local movement validated. Real model/CUDA/RAFT accuracy and performance not tested. SCRFD and neural restoration deferred.
+
 ## 0.12.0
 - Compact Inter/Pillow HUD refresh: slim device telemetry, adaptive four-slot dock, cleaner face preview and status, collision-aware ID tags, signed geometry bars and gap-preserving motion plots.
 - Alpha-composite only occupied bands and scene tags; keep OpenCV for source geometry and crops. Full metrics remain in exports; no inference/track/measurement changes.

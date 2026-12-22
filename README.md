@@ -1,11 +1,11 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.12.0 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
+**Version:** 0.13.0 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.12
+## Implemented in v0.13
 
 - Optional person-first pipeline: track detector boxes for the full frame, lock up to four initially largest confirmed boxes, then estimate pose and face only for selected visible boxes.
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
@@ -25,6 +25,34 @@ MicroVision analyzes a local classroom activity video and produces one annotated
 - Track/frame, per-subject summary and resource telemetry CSV files, plus detailed benchmark JSON.
 - Original source video FPS; audio omitted. Per-subject cards show relative pose motion/s and optional visible facial-landmark count.
 - 30–60 second test limit, CPU smoke and tracker tests.
+
+## Classroom mode — full-scene observation (v0.13)
+
+The existing `--mode individual` remains the default and is unchanged. Choose `--mode classroom` for an uncapped scene: independent RTMO-L body-pose estimation, full-frame + overlapping tiled YuNet face detection, optional Face6 landmark validity counts on **original pixels**, and dense optical flow. No subject IDs, per-person history, face identity, emotion, attention or student-performance inference. Counts are detector observations, not unique attendance or ground-truth coverage; occlusion, duplicate boxes and detector errors remain possible.
+
+The whole-class HUD includes a coarse spatial heatmap, class-level pose/face counts, valid landmark-set count, moving-pixel fraction, history, stage times and GPU/VRAM/RAM. Optional anonymous skeletons/face boxes can reveal failures for visual debugging (`--classroom-debug-detections`); do not publish identifiable source footage. Use only permission-cleared clips in private local storage.
+
+```bash
+cd /workspace/JRMicroVision
+git pull --ff-only
+source .venv/bin/activate
+python scripts/setup_face.py
+python main.py --mode classroom --input data/classroom.mp4 \
+  --quality performance --classroom-tiles 2 \
+  --classroom-enhance denoise --classroom-upscale 2 \
+  --classroom-landmarks --classroom-flow dis \
+  --classroom-grid 4 3 --classroom-debug-detections \
+  --parallel-workers 4 --async-write --max-seconds 30 \
+  --output outputs/classroom_v013
+```
+
+**Accuracy experiments:** `--classroom-tiles 1` (full frame only), `2` (full frame + 4 overlapping regions), or `3` (full frame + 9). Duplicate pose suppression uses spatial overlap and common keypoint proximity; face NMS uses IoU. `--classroom-enhance none|contrast|denoise` compares original inputs, CLAHE, or luma bilateral denoising + CLAHE. Detection-only preprocessing does not change the displayed footage or original-pixel motion/landmark inputs. Upscale is ordinary interpolation and cannot recreate lost detail. Neural video restoration and SCRFD are not yet integrated; current independent detector is YuNet. Optional normalized ROI `--classroom-roi .02 .07 .80 .98` is an **example** for cropping a static overlay/wall, not a calibrated ROI for every camera. Set it to fit your scene. `--no-face` disables face scans. `--classroom-landmarks` counts sets with >=60 valid points in faces >=48 source pixels; it does not measure emotion or validated geometric accuracy.
+
+**GPU motion option:** DIS is the dependency-free baseline. If compatible CUDA PyTorch and torchvision already exist *inside the active venv*, verify using `python -c "import torch, torchvision; print(torch.__version__, torchvision.__version__, torch.cuda.is_available())"` and repeat with `--classroom-flow raft --classroom-flow-size 960` and a fresh output directory. RAFT-Large loads official torchvision weights on first use, preflights on blank pixels, and computes flow on original images; requires additional runtime and VRAM. If CUDA resources are inadequate, reduce flow size or use `--no-classroom-parallel`. Parallel submission is not proof of simultaneous GPU execution. Actual model inference and RAFT CUDA are not verified locally.
+
+Motion measures the fraction of ROI pixels with local luma change and flow magnitude above `--classroom-motion-threshold` (default 0.30% image diagonal per second). Overall translational flow is removed heuristically; only a fixed camera is assumed. Perspective, compression, moving objects, illumination and blur confound motion. It is not a physical speed, student activity score, or engagement index. The heatmap is image-space, not a reconstructed classroom map; fixed display saturation defaults to 20% moving pixels (`--classroom-heatmap-max`), raw values remain 0–100%. First frame flow is unavailable (blank CSV, N/A); it is not a zero-motion observation.
+
+Outputs: `annotated.mp4` (or MP4V fallback), `classroom.csv` (aggregate frame counts and moving-pixel fraction), `zones.csv` (coarse zone statistics), `profile.csv`, `telemetry.csv`, `benchmark.json`. Model warm-up and final conversion are excluded from processing FPS. No per-person or identity logs. Model accuracies and actual classroom/GPU throughput require real validation. Local validation: 84 unit tests and two 60-frame synthetic runs, including six synthetic pose observations (>4), 720 zone rows, missing first-frame flow, and nonzero localized movement. Do not treat synthetic counts as detection accuracy.
 
 ## Repository upload
 
