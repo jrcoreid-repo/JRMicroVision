@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 from microvision.classroom import (tiles,enhance,FaceBox,merge_faces,pose_observations,
-    merge_poses,zone_motion,FlowBackend,SceneFaceDetector,render)
+    merge_poses,zone_motion,zone_face_counts,zone_dock_layout,FlowBackend,SceneFaceDetector,render)
 from microvision.tracker import Detection
 
 def detection(x,y):
@@ -62,6 +62,17 @@ class ClassModeTests(unittest.TestCase):
         engine.update(f);z,mean=zone_motion(engine.update(g),g.shape,30,(4,3),(0,0,1,1),.3)
         self.assertGreater(mean,0);self.assertLess(mean,15)
         self.assertEqual(z[-1],0)
+    def test_face_counts_by_zone_and_missing(self):
+        boxes=[FaceBox((10,10,30,30),.9),FaceBox((65,65,85,85),.8),FaceBox((70,10,90,30),.9)]
+        self.assertEqual(zone_face_counts(boxes,(100,100,3),(2,2),(0,0,1,1)),[1,1,0,1])
+        self.assertEqual(zone_face_counts(None,(100,100,3),(2,2),(0,0,1,1)),[None]*4)
+        self.assertEqual(zone_face_counts([],(100,100,3),(2,2),(0,0,1,1)),[0]*4)
+        self.assertEqual(sum(zone_face_counts(boxes,(100,100,3),(2,2),(0,0,.5,1))),1)
+    def test_zone_strip_layout(self):
+        l=zone_dock_layout(1280,720,12,1)
+        self.assertEqual(l[-3:-1],(12,1));self.assertLess(l[-1],102)
+        self.assertEqual(zone_dock_layout(1280,720,12,1,False)[-2],0)
+        self.assertEqual(zone_dock_layout(320,180,36,.25)[-2],0)
     def test_hud_shape(self):
         frame=np.zeros((720,1280,3),np.uint8)
         stats=dict(fps="5 / 30",pose="10 ms",face="20 ms",flow="15 ms",gpu="N/A",ram="0.15G")

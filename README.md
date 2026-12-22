@@ -1,11 +1,11 @@
 # JR-CORE MicroVision
 ### Classroom activity observation · GPU proof of concept
 
-**Version:** 0.13.0 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
+**Version:** 0.13.1 • **Status:** Research prototype; experimental person-first tracking, visible pose/face geometry; actual accuracy and GPU performance pending validation.
 
 MicroVision analyzes a local classroom activity video and produces one annotated MP4 with anonymous short-lived person tracks, skeletal pose and a compact transparent analytics HUD. No dashboard or cloud AI service is needed; this first prototype is designed to run on a GPU Pod. It observes visible motion, not internal emotional state or student performance.
 
-## Implemented in v0.13
+## Implemented in v0.13.1
 
 - Optional person-first pipeline: track detector boxes for the full frame, lock up to four initially largest confirmed boxes, then estimate pose and face only for selected visible boxes.
 - RTMO one-stage multi-person body pose estimation, via RTMLib and ONNX Runtime.
@@ -45,6 +45,8 @@ python main.py --mode classroom --input data/classroom.mp4 \
   --parallel-workers 4 --async-write --max-seconds 30 \
   --output outputs/classroom_v013
 ```
+
+**Compact zone strip (v0.13.1):** default 4×3 grid has 12 miniature cards in one landscape row, independent of the number of detected people. Each card shows moving-pixel percentage and current face-box count (F); these counts are not coverage ratios or emotion values. Matching Z01…Z12 labels appear on the heatmap. Zones CSV now includes `face_box_observations` (blank if the detector is disabled). Cards wrap for larger grids/narrow frames and are hidden automatically when they would obscure too much of the scene. Add `--no-classroom-zone-cards` for a minimal class overview. No change to inference, flow, or individual mode. 86 unit tests and 30-frame synthetic smoke verified zone totals.
 
 **Accuracy experiments:** `--classroom-tiles 1` (full frame only), `2` (full frame + 4 overlapping regions), or `3` (full frame + 9). Duplicate pose suppression uses spatial overlap and common keypoint proximity; face NMS uses IoU. `--classroom-enhance none|contrast|denoise` compares original inputs, CLAHE, or luma bilateral denoising + CLAHE. Detection-only preprocessing does not change the displayed footage or original-pixel motion/landmark inputs. Upscale is ordinary interpolation and cannot recreate lost detail. Neural video restoration and SCRFD are not yet integrated; current independent detector is YuNet. Optional normalized ROI `--classroom-roi .02 .07 .80 .98` is an **example** for cropping a static overlay/wall, not a calibrated ROI for every camera. Set it to fit your scene. `--no-face` disables face scans. `--classroom-landmarks` counts sets with >=60 valid points in faces >=48 source pixels; it does not measure emotion or validated geometric accuracy.
 

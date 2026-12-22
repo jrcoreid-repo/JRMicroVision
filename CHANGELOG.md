@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.1
+- Compact class-level summary, timeline, and fixed mini zone cards with moving-pixel fraction and present face-box count. Stable row-major heatmap zone labels, responsive wrapping, optional hide `--no-classroom-zone-cards`. No individual cards or emotion scoring.
+- Add coarse face-box counts to zones.csv; missing detector is blank, observed zero stays zero. No model or flow changes. 86 unit tests and 30 decoded synthetic frames with consistent six face-box observations per frame.
+
 ## 0.13.0
 - New opt-in whole-class mode: uncapped full-frame and overlapping tile RTMO body + independent YuNet face observations, optional original-pixel Face6 validity counts, detection-only luma contrast/denoise and interpolation. Individual mode preserved.
 - DIS baseline and optional torchvision RAFT-Large flow; local temporal-change gate reduces flow propagation into static regions. Coarse fixed-scale movement heatmap, aggregate timeline, anonymous debug drawings, GPU telemetry and aggregate CSV. No persistent IDs, affect, attention or engagement classification.

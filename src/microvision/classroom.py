@@ -163,7 +163,38 @@ def zone_motion(flow,shape,fps,grid,roi,threshold):
             count+=m;total+=n
     return out,100*count/total if total else None
 
-def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses=None,face_boxes=None,threshold=.35,heatmax=20.):
+def zone_face_counts(boxes,shape,grid,roi):
+    """Count current face-box observations by coarse image-space zone.
+
+    No attendance denominator, person IDs, or predicted emotional state.
+    None means detector disabled/unavailable; an empty list is observed zero.
+    """
+    cols,rows=grid
+    if boxes is None:return [None]*(cols*rows)
+    h,w=shape[:2];x1,y1,x2,y2=roi
+    result=[0]*(cols*rows)
+    for face in boxes:
+        a,b,c,d=face.box;x=(a+c)/(2*w);y=(b+d)/(2*h)
+        if x1<=x<x2 and y1<=y<y2:
+            col=min(cols-1,int((x-x1)/(x2-x1)*cols))
+            row=min(rows-1,int((y-y1)/(y2-y1)*rows))
+            result[row*cols+col]+=1
+    return result
+
+def zone_dock_layout(w,h,n,scale,show_cards=True):
+    """Keep one compact strip on landscape 12-zone video. Wrap if needed."""
+    p=lambda x:max(1,round(x*scale))
+    pad=p(10);inset=p(6);gap=p(3)
+    summary_h=max(30,p(30));legend_h=max(12,p(12));card_h=max(34,p(36))
+    avail=w-2*(pad+inset)
+    columns=max(1,min(n,int((avail+gap)/max(71,p(88)+gap))))
+    rows=math.ceil(n/columns) if show_cards else 0
+    height=2*inset+summary_h+legend_h+rows*(card_h+gap)
+    # Tiny videos / many zones: retain CSV and heatmap, don't hide the scene.
+    if rows and height>h*.38:rows=0;height=2*inset+summary_h+legend_h
+    return pad,inset,gap,summary_h,legend_h,card_h,columns,rows,height
+
+def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses=None,face_boxes=None,threshold=.35,heatmax=20.,zone_faces=None,zone_cards=True):
     """Class-level only: coarse motion heatmap, aggregate counts and timeline."""
     from PIL import Image,ImageDraw
     from .overlay import panel,fit_text,txt,WHITE,DIM
@@ -190,7 +221,15 @@ def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses
         draw_skeleton(out,SimpleNamespace(detection=pose),threshold,s,False,None,(90,225,199))
     for face in face_boxes or []:corner_box(out,face.box,(255,185,100),s,.20)
     hud=Image.new("RGBA",(w,h),(0,0,0,0));d=ImageDraw.Draw(hud)
-    pad=P(10);top=P(50);bottom=P(102);y=h-pad-bottom
+    pad,inset,gap,summary_h,legend_h,card_h,card_cols,card_rows,bottom=zone_dock_layout(w,h,len(zones),s,zone_cards)
+    top=P(50);y=h-pad-bottom
+    # Tiny zone labels link the heatmap cells to the strip without subject IDs.
+    for r in range(rows):
+        for c in range(cols):
+            zx=xs[c]+P(4);zy=max(ys[r]+P(4),pad+top+P(3))
+            if zy+P(15)>=min(ys[r+1],y) or xs[c+1]-zx<P(26):continue
+            d.rounded_rectangle((zx,zy,zx+P(30),zy+P(15)),radius=P(3),fill=(14,24,32,175))
+            fit_text(d,zx+P(3),zy+P(1),f"Z{r*cols+c+1:02d}",F(9),P(24),DIM,True)
     panel(d,(pad,pad,w-pad,pad+top),P(8),(12,21,31,238))
     fit_text(d,pad+P(10),pad+P(7),"MICROVISION · CLASSROOM",F(16),w*.31,WHITE,True)
     fit_text(d,pad+P(10),pad+P(29),f"v{__version__}  ·  {timestamp:.1f}s"+("  ·  SYNTHETIC" if smoke else ""),F(10),w*.31,DIM)
@@ -201,29 +240,54 @@ def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses
         fit_text(d,x,pad+P(7),label,F(10),span-P(4),DIM,True)
         fit_text(d,x,pad+P(25),value,F(14),span-P(4),WHITE,True)
     panel(d,(pad,y,w-pad,h-pad),P(10),(12,21,31,235))
-    metrics=[("Body poses",counts[0]),("Face boxes",counts[1]),("Valid landmark sets",counts[2]),("Moving ROI pixels",None if counts[3] is None else f"{counts[3]:.1f}%")]
-    cw=(w-2*pad)*.56/4
+    # One compact class summary row, a small timeline, and a zone-card strip.
+    start=pad+inset;right=w-pad-inset;inner=right-start
+    metrics=[("Body poses",counts[0]),("Face boxes",counts[1]),("Landmark sets",counts[2]),
+             ("Moving pixels",None if counts[3] is None else f"{counts[3]:.1f}%")]
+    summary_y=y+inset
+    cw=inner*.62/4
     for i,(label,value) in enumerate(metrics):
-        x=pad+P(10)+i*cw
-        fit_text(d,x,y+P(12),label,F(11),cw-P(9),DIM)
-        fit_text(d,x,y+P(32),"N/A" if value is None else str(value),F(23),cw-P(9),(100,222,204),True)
-    x=pad+(w-2*pad)*.60;right=w-pad-P(10)
-    fit_text(d,x,y+P(9),"SCENE MOTION · % ROI",F(10),right-x,DIM,True)
-    gl,gt,gr,gb=x,y+P(27),right,y+P(70)
-    for f in (0,.5,1):d.line((gl,gt+(gb-gt)*f,gr,gt+(gb-gt)*f),fill=(91,110,126,100),width=1)
+        x=start+i*cw
+        fit_text(d,x,summary_y,label,F(10),cw-P(6),DIM)
+        fit_text(d,x,summary_y+max(11,P(12)),"N/A" if value is None else str(value),F(16),cw-P(6),(100,222,204),True)
+    x=start+inner*.65
+    fit_text(d,x,summary_y,"SCENE MOTION · % ROI",F(9),right-x,DIM,True)
+    gl,gt,gr,gb=x,summary_y+max(13,P(14)),right,summary_y+summary_h-P(4)
+    for f in (0,.5,1):d.line((gl,gt+max(1,gb-gt)*f,gr,gt+max(1,gb-gt)*f),fill=(91,110,126,100),width=1)
     prev=None
     for i,value in enumerate(history):
         if value is None:prev=None;continue
-        point=(gl+(gr-gl)*i/max(1,len(history)-1),gb-(gb-gt)*value/100)
+        point=(gl+(gr-gl)*i/max(1,len(history)-1),gb-max(1,gb-gt)*value/100)
         if prev is not None:d.line((prev,point),fill=(101,231,211,255),width=P(2))
         prev=point
-    fit_text(d,pad+P(10),y+P(78),"Motion heatmap · moving pixels, not emotion or engagement",F(10),w*.56,DIM)
-    lx=round(x+P(35));lr=round(right-P(50));ly=y+P(80)
-    fit_text(d,x,ly-P(2),"0%",F(9),P(32),DIM)
-    for i in range(max(1,lr-lx)):
-        c=palette[round(255*i/max(1,lr-lx-1))][::-1]
-        d.line((lx+i,ly,lx+i,ly+P(6)),fill=tuple(map(int,c))+(255,),width=1)
-    fit_text(d,right,ly-P(2),f"{heatmax:g}%+",F(9),P(48),DIM,right=True)
+    card_y=summary_y+summary_h
+    if card_rows:
+        card_w=(inner-gap*(card_cols-1))/card_cols
+        for k,value in enumerate(zones):
+            cx=start+(k%card_cols)*(card_w+gap);cy=card_y+(k//card_cols)*(card_h+gap)
+            face_n=zone_faces[k] if zone_faces is not None else None
+            # Label matches heatmap row-major grid; color only denotes motion.
+            rgb=tuple(map(int,palette[int(np.clip((value or 0)/heatmax,0,1)*255)][::-1])) if value is not None else DIM
+            d.rounded_rectangle((cx,cy,cx+card_w,cy+card_h),radius=P(5),fill=(23,35,46,240),outline=(90,112,130,110),width=1)
+            p5=max(3,P(5));tx=cx+p5;tr=cx+card_w-p5
+            fit_text(d,tx,cy+P(3),f"Z{k+1:02d}",F(10),card_w*.40,WHITE,True)
+            fit_text(d,tr,cy+P(3),"F —" if face_n is None else f"F {face_n}",F(9),card_w*.43,DIM,right=True)
+            fit_text(d,tx,cy+max(12,P(13)),"N/A" if value is None else f"{value:.1f}%",F(12),card_w-2*p5,WHITE if value is not None else DIM,True)
+            bx=tx;by=cy+card_h-max(5,P(7));bw=tr-bx
+            d.rounded_rectangle((bx,by,tr,by+P(3)),radius=P(2),fill=(58,71,83,255))
+            if value is not None and value>0:
+                end=bx+min(1,value/heatmax)*bw
+                d.rounded_rectangle((bx,by,max(bx+1,end),by+P(3)),radius=P(2),fill=rgb+(255,))
+    legend_y=card_y+card_rows*(card_h+gap)
+    note="Zones: % moving pixels · F = current face boxes (not coverage)" if card_rows else "Motion heatmap · % moving pixels · detailed zones in CSV"
+    fit_text(d,start,legend_y+P(1),note,F(9),inner*.66,DIM)
+    lx=round(start+inner*.70+P(21));lr=round(right-P(42));ly=legend_y+P(4)
+    if lr>lx:
+        fit_text(d,lx-P(22),legend_y,"0%",F(9),P(22),DIM)
+        for i in range(lr-lx):
+            c=palette[round(255*i/max(1,lr-lx-1))][::-1]
+            d.line((lx+i,ly,lx+i,ly+P(5)),fill=tuple(map(int,c))+(255,),width=1)
+        fit_text(d,right,legend_y,f"{heatmax:g}%+",F(9),P(40),DIM,right=True)
     out=Image.alpha_composite(Image.fromarray(cv2.cvtColor(out,cv2.COLOR_BGR2RGB)).convert("RGBA"),hud).convert("RGB")
     return cv2.cvtColor(np.asarray(out),cv2.COLOR_RGB2BGR)
 
@@ -291,7 +355,7 @@ def run(args,cfg):
         with (out/"classroom.csv").open("w",newline="") as f,(out/"zones.csv").open("w",newline="") as z:
             cw=csv.writer(f);zw=csv.writer(z)
             cw.writerow(["frame","video_seconds","body_pose_observations","face_box_observations","valid_landmark_sets","moving_roi_pixels_pct"])
-            zw.writerow(["frame","video_seconds","zone_row","zone_col","moving_pixels_pct"])
+            zw.writerow(["frame","video_seconds","zone_row","zone_col","moving_pixels_pct","face_box_observations"])
             while ok and (limit is None or idx<limit):
                 t0=time.perf_counter();prep=enhance(frame,args.classroom_enhance);prep_ms=(time.perf_counter()-t0)*1000
                 def body_job():
@@ -305,7 +369,12 @@ def run(args,cfg):
                 def face_job():
                     t=time.perf_counter()
                     if not face_enabled:return None,None,0.,None
-                    if args.smoke:return 6,6 if args.classroom_landmarks else None,(time.perf_counter()-t)*1000,[]
+                    if args.smoke:
+                        # Synthetic boxes correspond only to fixture coordinates, never faces.
+                        coords=[(.125,.35),(.375,.35),(.625,.35),(.875,.35),(.36,.11),(.65,.11)]
+                        boxes=[FaceBox((int((x-.02)*w),int((y-.035)*h),int((x+.02)*w),int((y+.035)*h)),.9) for x,y in coords]
+                        boxes=[b for b in boxes if rx1<=(b.box[0]+b.box[2])/2<rx2 and ry1<=(b.box[1]+b.box[3])/2<ry2]
+                        return len(boxes),len(boxes) if args.classroom_landmarks else None,(time.perf_counter()-t)*1000,boxes
                     boxes=detector.infer(prep,regions);valid=None
                     if landmark is not None:
                         valid=0
@@ -331,11 +400,12 @@ def run(args,cfg):
                 history.append(mean);ts=idx/fps
                 counts=(len(poses),faces,landmarks,mean)
                 cw.writerow([idx,f"{ts:.4f}",*["" if a is None else a for a in counts]])
-                for k,value in enumerate(zones):zw.writerow([idx,f"{ts:.4f}",k//grid[0]+1,k%grid[0]+1,"" if value is None else f"{value:.5f}"])
+                zone_faces=zone_face_counts(face_boxes,frame.shape,grid,roi)
+                for k,value in enumerate(zones):zw.writerow([idx,f"{ts:.4f}",k//grid[0]+1,k%grid[0]+1,"" if value is None else f"{value:.5f}","" if zone_faces[k] is None else zone_faces[k]])
                 latest=sampler.latest() or {};g=latest.get("gpu_util_pct");v=latest.get("vram_used_mib")
                 proc=idx/max(time.perf_counter()-tstart,1e-7);rss=latest.get("process_rss_mib")
                 stats=dict(fps=f"{proc:.1f} / {fps:.0f}",pose=f"{pms:.1f} ms",face=f"{fms:.1f} ms" if face_enabled else "OFF",flow=f"{mms:.1f} ms",gpu=f"{g:.0f}% / {v/1024:.1f}G" if g is not None and v is not None else "N/A",ram=f"{rss/1024:.2f}G" if rss is not None else "N/A")
-                rt=time.perf_counter();display=render(frame,counts,zones,grid,roi,history,stats,ts,args.smoke,poses=poses if args.classroom_debug_detections else None,face_boxes=face_boxes if args.classroom_debug_detections else None,threshold=threshold,heatmax=args.classroom_heatmap_max)
+                rt=time.perf_counter();display=render(frame,counts,zones,grid,roi,history,stats,ts,args.smoke,poses=poses if args.classroom_debug_detections else None,face_boxes=face_boxes if args.classroom_debug_detections else None,threshold=threshold,heatmax=args.classroom_heatmap_max,zone_faces=zone_faces,zone_cards=args.classroom_zone_cards)
                 if (ow,oh)!=(w,h):display=cv2.copyMakeBorder(display,0,oh-h,0,ow-w,cv2.BORDER_CONSTANT)
                 render_ms=(time.perf_counter()-rt)*1000
                 writer.write(display);idx+=1
@@ -363,6 +433,6 @@ def run(args,cfg):
     sha=hashlib.sha256()
     with source.open("rb") as f:
         for chunk in iter(lambda:f.read(1024*1024),b""):sha.update(chunk)
-    summary=dict(version=__version__,mode="classroom",synthetic_smoke_test=args.smoke,source_file=source.name,source_sha256=sha.hexdigest(),source_fps=fps,source_resolution=[w,h],frames_processed=idx,processing_fps=idx/wall,video=final.name,quality=quality,device=device,pose_providers=body.providers if body else [],face_detector="YuNet" if face_enabled else None,landmarks=bool(args.classroom_landmarks),enhancement=args.classroom_enhance,tiles=args.classroom_tiles,region_count=len(regions),flow=args.classroom_flow,roi=roi,grid=grid,heatmap_display_max_pct=args.classroom_heatmap_max,debug_detections=args.classroom_debug_detections,motion_threshold_pct_diagonal_per_second=args.classroom_motion_threshold,parallel=args.classroom_parallel,hardware=sampler.summary(),note="Counts are frame observations, not unique people or coverage estimates. Motion is fraction of ROI pixels with local temporal change and flow above threshold; camera perspective, lighting, motion blur and compression affect it. No emotion, identity or engagement inference.")
+    summary=dict(version=__version__,mode="classroom",synthetic_smoke_test=args.smoke,source_file=source.name,source_sha256=sha.hexdigest(),source_fps=fps,source_resolution=[w,h],frames_processed=idx,processing_fps=idx/wall,video=final.name,quality=quality,device=device,pose_providers=body.providers if body else [],face_detector="YuNet" if face_enabled else None,landmarks=bool(args.classroom_landmarks),enhancement=args.classroom_enhance,tiles=args.classroom_tiles,region_count=len(regions),flow=args.classroom_flow,roi=roi,grid=grid,heatmap_display_max_pct=args.classroom_heatmap_max,debug_detections=args.classroom_debug_detections,zone_cards=args.classroom_zone_cards,motion_threshold_pct_diagonal_per_second=args.classroom_motion_threshold,parallel=args.classroom_parallel,hardware=sampler.summary(),note="Counts are frame observations, not unique people or coverage estimates. Motion is fraction of ROI pixels with local temporal change and flow above threshold; camera perspective, lighting, motion blur and compression affect it. No emotion, identity or engagement inference.")
     (out/"benchmark.json").write_text(json.dumps(summary,indent=2)+"\n")
     print(json.dumps(summary,indent=2));print("Complete:",out)

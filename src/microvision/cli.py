@@ -28,6 +28,7 @@ def args_parser():
     p.add_argument("--classroom-motion-threshold",type=float,default=.30,help="Moving pixel threshold: percent image diagonal per second")
     p.add_argument("--classroom-heatmap-max",type=float,default=20.,help="Fixed color saturation in moving-pixel percent (raw CSV always 0–100)")
     p.add_argument("--classroom-debug-detections",action="store_true",help="Draw only current anonymous body skeletons and face boxes for visual validation")
+    p.add_argument("--classroom-zone-cards",action=argparse.BooleanOptionalAction,default=True,help="Compact aggregate zone cards; hide for maximal scene area")
     p.add_argument("--classroom-grid",type=int,nargs=2,default=[4,3],metavar=("COLS","ROWS"))
     p.add_argument("--classroom-roi",type=float,nargs=4,default=[0,0,1,1],metavar=("X1","Y1","X2","Y2"),help="Normalized region to analyze, e.g. crop static watermark")
     p.add_argument("--classroom-parallel",action=argparse.BooleanOptionalAction,default=True,help="Concurrent independent pose, face and flow branches")
