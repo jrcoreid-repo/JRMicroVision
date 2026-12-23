@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.13.3
+- Adjustable heatmap opacity (0–1, default 0.75) and more visible fixed display saturation at 8% moving pixels. Original smooth gradient and EMA retained; raw motion and detector logic unchanged. Both visualization settings recorded in benchmark.json. 92 unit tests and 30 decoded synthetic frames verified; raw CSV byte-identical to v0.13.2.
+
 ## 0.13.2
 - Default smooth heatmap: bilinear interpolation, Gaussian spatial smoothing and fixed-scale alpha blending; display-only video-time EMA (0.75 s), matching zone cards and timeline. Raw CSV motion values unchanged. Missing observations remain missing. Optional grid style and adjustable smoothing.
 - Experimental original + enhanced detection union with duplicate suppression, opt-in via `--classroom-dual-pass`. Independent current face and body-pose observations remain separate. Models unchanged; real recall and FPS unverified.

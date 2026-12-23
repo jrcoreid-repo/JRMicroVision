@@ -178,7 +178,7 @@ class MotionDisplayEMA:
         self.previous=result
         return list(result)
 
-def smooth_motion_overlay(out,zones,grid,roi,heatmax):
+def smooth_motion_overlay(out,zones,grid,roi,heatmax,opacity=.75):
     """Interpolate coarse measurements into a soft display, not new data.
 
     Missing cells are transparent and cannot be treated as zero. Zero movement
@@ -200,7 +200,7 @@ def smooth_motion_overlay(out,zones,grid,roi,heatmax):
     field=np.divide(field,weights,out=np.zeros_like(field),where=weights>1e-6)
     intensity=np.clip(field/heatmax,0,1)
     nearest=cv2.resize(valid,(sw,sh),interpolation=cv2.INTER_NEAREST)
-    alpha=.40*np.sqrt(intensity)*np.clip(weights,0,1)*nearest
+    alpha=opacity*np.sqrt(intensity)*np.clip(weights,0,1)*nearest
     color=cv2.applyColorMap(np.rint(intensity*255).astype(np.uint8),cv2.COLORMAP_TURBO)
     # Interpolate premultiplied color, not hue from transparent zero cells.
     premul=color.astype(np.float32)*alpha[:,:,None]
@@ -240,7 +240,7 @@ def zone_dock_layout(w,h,n,scale,show_cards=True):
     if rows and height>h*.38:rows=0;height=2*inset+summary_h+legend_h
     return pad,inset,gap,summary_h,legend_h,card_h,columns,rows,height
 
-def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses=None,face_boxes=None,threshold=.35,heatmax=20.,zone_faces=None,zone_cards=True,heatmap_style="smooth",smooth_seconds=.75):
+def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses=None,face_boxes=None,threshold=.35,heatmax=8.,zone_faces=None,zone_cards=True,heatmap_style="smooth",smooth_seconds=.75,heatmap_opacity=.75):
     """Class-level only: coarse motion heatmap, aggregate counts and timeline."""
     from PIL import Image,ImageDraw
     from .overlay import panel,fit_text,txt,WHITE,DIM
@@ -250,7 +250,7 @@ def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses
     # Fixed display scale, no adaptive contrast that makes static areas look active.
     palette=cv2.applyColorMap(np.arange(256,dtype=np.uint8).reshape(-1,1),cv2.COLORMAP_TURBO).reshape(-1,3)
     if heatmap_style=="smooth":
-        smooth_motion_overlay(out,zones,grid,roi,heatmax)
+        smooth_motion_overlay(out,zones,grid,roi,heatmax,heatmap_opacity)
     else:
         for r in range(rows):
             for c in range(cols):
@@ -260,7 +260,7 @@ def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses
                 if value is not None:
                     color=palette[int(np.clip(value/heatmax,0,1)*255)]
                     tile=out[u:v,a:b];blend=np.empty_like(tile);blend[:]=color
-                    alpha=.40*math.sqrt(min(1,max(0,value)/heatmax))
+                    alpha=heatmap_opacity*math.sqrt(min(1,max(0,value)/heatmax))
                     cv2.addWeighted(tile,1-alpha,blend,alpha,0,dst=tile)
                 cv2.rectangle(out,(a,u),(b-1,v-1),(160,155,145),1)
     # Optional debugging overlay of current, unlabeled detections only.
@@ -369,6 +369,7 @@ def run(args,cfg):
     if not (0<=roi[0]<roi[2]<=1 and 0<=roi[1]<roi[3]<=1):raise SystemExit("--classroom-roi must be X1 Y1 X2 Y2 fractions within [0,1]")
     if not all(2<=n<=6 for n in grid):raise SystemExit("--classroom-grid supports 2–6 coarse zones per axis")
     if not math.isfinite(args.classroom_heatmap_smooth_seconds) or not 0<=args.classroom_heatmap_smooth_seconds<=10:raise SystemExit("--classroom-heatmap-smooth-seconds must be 0–10")
+    if not math.isfinite(args.classroom_heatmap_opacity) or not 0<=args.classroom_heatmap_opacity<=1:raise SystemExit("--classroom-heatmap-opacity must be 0–1")
     if not math.isfinite(args.classroom_heatmap_max) or not 0<args.classroom_heatmap_max<=100:raise SystemExit("--classroom-heatmap-max must be in (0,100]")
     if not math.isfinite(args.classroom_motion_threshold) or args.classroom_motion_threshold<=0:raise SystemExit("Motion threshold must be positive")
     if not math.isfinite(args.classroom_face_threshold) or not .05<=args.classroom_face_threshold<=.99:raise SystemExit("Face threshold must be 0.05–0.99")
@@ -463,7 +464,7 @@ def run(args,cfg):
                 latest=sampler.latest() or {};g=latest.get("gpu_util_pct");v=latest.get("vram_used_mib")
                 proc=idx/max(time.perf_counter()-tstart,1e-7);rss=latest.get("process_rss_mib")
                 stats=dict(fps=f"{proc:.1f} / {fps:.0f}",pose=f"{pms:.1f} ms",face=f"{fms:.1f} ms" if face_enabled else "OFF",flow=f"{mms:.1f} ms",gpu=f"{g:.0f}% / {v/1024:.1f}G" if g is not None and v is not None else "N/A",ram=f"{rss/1024:.2f}G" if rss is not None else "N/A")
-                rt=time.perf_counter();display=render(frame,(counts[0],counts[1],counts[2],display_mean),display_zones,grid,roi,history,stats,ts,args.smoke,poses=poses if args.classroom_debug_detections else None,face_boxes=face_boxes if args.classroom_debug_detections else None,threshold=threshold,heatmax=args.classroom_heatmap_max,zone_faces=zone_faces,zone_cards=args.classroom_zone_cards,heatmap_style=args.classroom_heatmap_style,smooth_seconds=args.classroom_heatmap_smooth_seconds)
+                rt=time.perf_counter();display=render(frame,(counts[0],counts[1],counts[2],display_mean),display_zones,grid,roi,history,stats,ts,args.smoke,poses=poses if args.classroom_debug_detections else None,face_boxes=face_boxes if args.classroom_debug_detections else None,threshold=threshold,heatmax=args.classroom_heatmap_max,zone_faces=zone_faces,zone_cards=args.classroom_zone_cards,heatmap_style=args.classroom_heatmap_style,smooth_seconds=args.classroom_heatmap_smooth_seconds,heatmap_opacity=args.classroom_heatmap_opacity)
                 if (ow,oh)!=(w,h):display=cv2.copyMakeBorder(display,0,oh-h,0,ow-w,cv2.BORDER_CONSTANT)
                 render_ms=(time.perf_counter()-rt)*1000
                 writer.write(display);idx+=1
@@ -491,6 +492,6 @@ def run(args,cfg):
     sha=hashlib.sha256()
     with source.open("rb") as f:
         for chunk in iter(lambda:f.read(1024*1024),b""):sha.update(chunk)
-    summary=dict(version=__version__,mode="classroom",synthetic_smoke_test=args.smoke,source_file=source.name,source_sha256=sha.hexdigest(),source_fps=fps,source_resolution=[w,h],frames_processed=idx,processing_fps=idx/wall,video=final.name,quality=quality,device=device,pose_providers=body.providers if body else [],face_detector="YuNet" if face_enabled else None,landmarks=bool(args.classroom_landmarks),enhancement=args.classroom_enhance,tiles=args.classroom_tiles,region_count=len(regions),flow=args.classroom_flow,roi=roi,grid=grid,heatmap_display_max_pct=args.classroom_heatmap_max,heatmap_style=args.classroom_heatmap_style,heatmap_smooth_seconds=args.classroom_heatmap_smooth_seconds,dual_pass=args.classroom_dual_pass,debug_detections=args.classroom_debug_detections,zone_cards=args.classroom_zone_cards,motion_threshold_pct_diagonal_per_second=args.classroom_motion_threshold,parallel=args.classroom_parallel,hardware=sampler.summary(),note="Counts are frame observations, not unique people or coverage estimates. Motion is fraction of ROI pixels with local temporal change and flow above threshold; camera perspective, lighting, motion blur and compression affect it. No emotion, identity or engagement inference.")
+    summary=dict(version=__version__,mode="classroom",synthetic_smoke_test=args.smoke,source_file=source.name,source_sha256=sha.hexdigest(),source_fps=fps,source_resolution=[w,h],frames_processed=idx,processing_fps=idx/wall,video=final.name,quality=quality,device=device,pose_providers=body.providers if body else [],face_detector="YuNet" if face_enabled else None,landmarks=bool(args.classroom_landmarks),enhancement=args.classroom_enhance,tiles=args.classroom_tiles,region_count=len(regions),flow=args.classroom_flow,roi=roi,grid=grid,heatmap_display_max_pct=args.classroom_heatmap_max,heatmap_opacity=args.classroom_heatmap_opacity,heatmap_style=args.classroom_heatmap_style,heatmap_smooth_seconds=args.classroom_heatmap_smooth_seconds,dual_pass=args.classroom_dual_pass,debug_detections=args.classroom_debug_detections,zone_cards=args.classroom_zone_cards,motion_threshold_pct_diagonal_per_second=args.classroom_motion_threshold,parallel=args.classroom_parallel,hardware=sampler.summary(),note="Counts are frame observations, not unique people or coverage estimates. Motion is fraction of ROI pixels with local temporal change and flow above threshold; camera perspective, lighting, motion blur and compression affect it. No emotion, identity or engagement inference.")
     (out/"benchmark.json").write_text(json.dumps(summary,indent=2)+"\n")
     print(json.dumps(summary,indent=2));print("Complete:",out)

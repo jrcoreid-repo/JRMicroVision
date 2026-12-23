@@ -109,6 +109,18 @@ class ClassModeTests(unittest.TestCase):
         smooth_motion_overlay(out,[20,None,20,None],(2,2),(0,0,1,1),20.)
         np.testing.assert_array_equal(out[:,200:],frame[:,200:])
         self.assertFalse(np.array_equal(out[:,30:100],frame[:,30:100]))
+    def test_heatmap_opacity_and_saturation(self):
+        frame=np.full((180,320,3),80,np.uint8)
+        weak=frame.copy();strong=frame.copy();off=frame.copy();saturated=frame.copy()
+        zones=[3]*4;grid=(2,2);roi=(0,0,1,1)
+        smooth_motion_overlay(weak,zones,grid,roi,20.,.4)
+        smooth_motion_overlay(strong,zones,grid,roi,20.,.75)
+        smooth_motion_overlay(off,zones,grid,roi,20.,0.)
+        smooth_motion_overlay(saturated,zones,grid,roi,8.,.75)
+        np.testing.assert_array_equal(off,frame)
+        delta=lambda a:np.abs(a.astype(float)-frame).mean()
+        self.assertGreater(delta(strong),delta(weak))
+        self.assertGreater(delta(saturated),delta(strong))
     def test_hud_shape(self):
         frame=np.zeros((720,1280,3),np.uint8)
         stats=dict(fps="5 / 30",pose="10 ms",face="20 ms",flow="15 ms",gpu="N/A",ram="0.15G")
