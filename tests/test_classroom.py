@@ -5,7 +5,7 @@ import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 from microvision.classroom import (tiles,enhance,FaceBox,merge_faces,pose_observations,
     merge_poses,zone_motion,zone_face_counts,zone_dock_layout,FlowBackend,SceneFaceDetector,render,
-    MotionDisplayEMA,smooth_motion_overlay)
+    MotionDisplayEMA,smooth_motion_overlay,TilePool,pose_candidates,face_candidates)
 from microvision.tracker import Detection
 
 def detection(x,y):
@@ -121,6 +121,41 @@ class ClassModeTests(unittest.TestCase):
         delta=lambda a:np.abs(a.astype(float)-frame).mean()
         self.assertGreater(delta(strong),delta(weak))
         self.assertGreater(delta(saturated),delta(strong))
+    def test_parallel_tile_candidates_order_and_merge(self):
+        import time,threading
+        class Engine:
+            def __init__(self):self.lock=threading.Lock()
+            def infer(self,frame):
+                # Deliberately vary completion time and ensure exclusive engine use.
+                assert self.lock.acquire(blocking=False)
+                try:
+                    time.sleep(.002 if frame[0,0,0]%2 else .004)
+                    return [detection(4,5)]
+                finally:self.lock.release()
+        frame=np.zeros((200,300,3),np.uint8)
+        regions=list(tiles(300,200,2))
+        expected=pose_candidates(Engine(),frame,regions)
+        pool=TilePool([Engine(),Engine(),Engine()])
+        try:actual=pool.scan(frame,regions,pose_candidates)
+        finally:pool.close()
+        self.assertEqual(len(actual),len(expected))
+        for a,b in zip(actual,expected):
+            np.testing.assert_array_equal(a.points,b.points)
+            np.testing.assert_array_equal(a.box,b.box)
+        self.assertEqual(len(merge_poses(actual,.35)),len(merge_poses(expected,.35)))
+    def test_parallel_face_tiles_order_and_merge(self):
+        class Mock:
+            def setInputSize(self,size):self.size=size
+            def detect(self,frame):return 1,np.array([[20,20,40,40,0,0,0,0,0,0,0,0,0,0,.9]])
+        def engine():
+            d=SceneFaceDetector.__new__(SceneFaceDetector);d.det=Mock();d.min_px=10;d.max_side=1280;d.upscale=2
+            return d
+        frame=np.zeros((200,300,3),np.uint8);regions=list(tiles(300,200,2))
+        expected=engine().infer(frame,regions)
+        pool=TilePool([engine(),engine(),engine()])
+        try:actual=merge_faces(pool.scan(frame,regions,face_candidates))
+        finally:pool.close()
+        self.assertEqual(actual,expected)
     def test_hud_shape(self):
         frame=np.zeros((720,1280,3),np.uint8)
         stats=dict(fps="5 / 30",pose="10 ms",face="20 ms",flow="15 ms",gpu="N/A",ram="0.15G")

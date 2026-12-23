@@ -59,7 +59,7 @@ def merge_faces(candidates):
         if not any(box_iou(d.box,k.box)>.35 for k in kept):kept.append(d)
     return kept
 
-def pose_observations(engine,frame,regions,threshold):
+def pose_candidates(engine,frame,regions):
     out=[]
     for x1,y1,x2,y2 in regions:
         for d in engine.infer(frame[y1:y2,x1:x2]):
@@ -68,7 +68,28 @@ def pose_observations(engine,frame,regions,threshold):
             box=clip_box(b,frame.shape[1],frame.shape[0])
             if box is not None:
                 out.append(Detection(p,d.scores,np.asarray(box,float),d.confidence))
-    return merge_poses(out,threshold)
+    return out
+
+def pose_observations(engine,frame,regions,threshold):
+    return merge_poses(pose_candidates(engine,frame,regions),threshold)
+
+class TilePool:
+    """Independent model instances, ordered candidate union; no frame skipping."""
+    def __init__(self,engines):
+        if not engines:raise ValueError("At least one engine required")
+        self.engines=list(engines)
+        self.pool=ThreadPoolExecutor(max_workers=len(engines)) if len(engines)>1 else None
+    def scan(self,frame,regions,collect):
+        if self.pool is None:return collect(self.engines[0],frame,regions)
+        # Assign disjoint tile groups. Preserve source tile order for deterministic NMS.
+        def job(engine,group):
+            return [(i,collect(engine,frame,[region])) for i,region in group]
+        groups=[list(enumerate(regions))[i::len(self.engines)] for i in range(len(self.engines))]
+        futures=[self.pool.submit(job,engine,group) for engine,group in zip(self.engines,groups) if group]
+        indexed=[item for future in futures for item in future.result()]
+        return [d for _,result in sorted(indexed,key=lambda pair:pair[0]) for d in result]
+    def close(self):
+        if self.pool:self.pool.shutdown(wait=True)
 
 class SceneFaceDetector:
     """Independent YuNet scan; no person ROI, face matching or tracking."""
@@ -76,7 +97,7 @@ class SceneFaceDetector:
         if not Path(path).is_file():raise FileNotFoundError("YuNet missing; run python scripts/setup_face.py")
         self.det=cv2.FaceDetectorYN.create(str(path),"",(320,320),threshold,.3,5000)
         self.min_px=min_px;self.max_side=max_side;self.upscale=upscale
-    def infer(self,frame,regions):
+    def candidates(self,frame,regions):
         out=[];h,w=frame.shape[:2]
         for x1,y1,x2,y2 in regions:
             crop=frame[y1:y2,x1:x2];hh,ww=crop.shape[:2]
@@ -93,7 +114,12 @@ class SceneFaceDetector:
                 if min(bw*sx,bh*sy)<self.min_px:continue
                 b=clip_box((x1+x*sx,y1+y*sy,x1+(x+bw)*sx,y1+(y+bh)*sy),w,h)
                 if b is not None and min(b[2]-b[0],b[3]-b[1])>=self.min_px:out.append(FaceBox(b,float(row[14])))
-        return merge_faces(out)
+        return out
+    def infer(self,frame,regions):
+        return merge_faces(self.candidates(frame,regions))
+
+def face_candidates(engine,frame,regions):
+    return engine.candidates(frame,regions)
 
 class FlowBackend:
     """DIS CPU or optional torchvision RAFT-Large. Always original frames."""
@@ -377,20 +403,37 @@ def run(args,cfg):
     # Source-coordinate scene crop; detections outside ROI are not counted.
     rx1,ry1,rx2,ry2=round(roi[0]*w),round(roi[1]*h),round(roi[2]*w),round(roi[3]*h)
     if rx2-rx1<32 or ry2-ry1<32:raise SystemExit("ROI too small")
-    regions=[(x1+rx1,y1+ry1,x2+rx1,y2+ry1) for x1,y1,x2,y2 in tiles(rx2-rx1,ry2-ry1,args.classroom_tiles)]
+    def scene_regions(n):
+        return [(x1+rx1,y1+ry1,x2+rx1,y2+ry1) for x1,y1,x2,y2 in tiles(rx2-rx1,ry2-ry1,n)]
+    pose_tiles=args.classroom_pose_tiles or args.classroom_tiles
+    face_tiles=args.classroom_face_tiles or args.classroom_tiles
+    regions=scene_regions(pose_tiles);face_regions=scene_regions(face_tiles)
+    pose_workers=min(args.classroom_pose_workers,len(regions))
+    face_workers=min(args.classroom_face_workers,len(face_regions)) if face_enabled else 0
     workers=CropWorkers(workers_count)
     body=detector=landmark=None
+    body_pool=face_pool=None
     if not args.smoke:
         from .backend import PoseBackend
-        body=PoseBackend(device,"rtmo",quality,threshold)
-        body.infer(np.zeros((max(64,h//2),max(64,w//2),3),np.uint8))
+        # Separate initialized sessions/wrappers; don't share mutable RTMLib state.
+        bodies=[]
+        for _ in range(pose_workers):
+            engine=PoseBackend(device,"rtmo",quality,threshold)
+            engine.infer(np.zeros((max(64,h//2),max(64,w//2),3),np.uint8))
+            bodies.append(engine)
+        body=bodies[0];body_pool=TilePool(bodies)
         if face_enabled:
-            detector=SceneFaceDetector(threshold=args.classroom_face_threshold,min_px=args.min_face_px or 16,upscale=args.classroom_upscale)
-            detector.infer(np.zeros((h,w,3),np.uint8),regions[:1])
+            detectors=[]
+            for _ in range(face_workers):
+                engine=SceneFaceDetector(threshold=args.classroom_face_threshold,min_px=args.min_face_px or 16,upscale=args.classroom_upscale)
+                engine.infer(np.zeros((h,w,3),np.uint8),face_regions[:1])
+                detectors.append(engine)
+            detector=detectors[0];face_pool=TilePool(detectors)
         if args.classroom_landmarks:
             from .face import FaceBackend
             landmark=FaceBackend(device,args.face_quality or "performance",workers=workers)
             landmark.preflight()
+    print(f"Pose: {len(regions)} regions / {pose_workers} workers | Face: {len(face_regions) if face_enabled else 0} regions / {face_workers} workers | Async render: {args.classroom_async_render}",flush=True)
     flow=FlowBackend(args.classroom_flow,device,args.classroom_flow_size)
     # Warm-up without reading actual subject pixels, then reset temporal memory.
     blank=np.zeros((h,w,3),np.uint8);flow.update(blank);flow.update(blank);flow.previous=None
@@ -404,6 +447,18 @@ def run(args,cfg):
     history=deque(maxlen=max(2,round(fps*8)));profile=[];idx=0;tstart=time.perf_counter()
     display_ema=MotionDisplayEMA(fps,args.classroom_heatmap_smooth_seconds)
     executor=ThreadPoolExecutor(max_workers=3) if args.classroom_parallel else None
+    render_executor=ThreadPoolExecutor(max_workers=1) if args.classroom_async_render else None
+    pending=None
+    def render_write(source_frame,display_counts,display_zones,display_history,stats,ts,poses,face_boxes,zone_faces):
+        rt=time.perf_counter()
+        display=render(source_frame,display_counts,display_zones,grid,roi,display_history,stats,ts,args.smoke,poses=poses if args.classroom_debug_detections else None,face_boxes=face_boxes if args.classroom_debug_detections else None,threshold=threshold,heatmax=args.classroom_heatmap_max,zone_faces=zone_faces,zone_cards=args.classroom_zone_cards,heatmap_style=args.classroom_heatmap_style,smooth_seconds=args.classroom_heatmap_smooth_seconds,heatmap_opacity=args.classroom_heatmap_opacity)
+        if (ow,oh)!=(w,h):display=cv2.copyMakeBorder(display,0,oh-h,0,ow-w,cv2.BORDER_CONSTANT)
+        render_ms=(time.perf_counter()-rt)*1000
+        wt=time.perf_counter();writer.write(display)
+        return render_ms,(time.perf_counter()-wt)*1000
+    def complete_render(item):
+        future,record=item
+        record["render_ms"],record["write_submit_ms"]=future.result()
     try:
         with (out/"classroom.csv").open("w",newline="") as f,(out/"zones.csv").open("w",newline="") as z:
             cw=csv.writer(f);zw=csv.writer(z)
@@ -418,9 +473,9 @@ def run(args,cfg):
                         # 6 synthetic detections deliberately exceed the old 4-slot cap.
                         result=[d for _,d in synthetic_people(frame,idx,fps,args.smoke_dropouts) if d is not None]
                     else:
-                        result=pose_observations(body,prep,regions,threshold)
+                        result=merge_poses(body_pool.scan(prep,regions,pose_candidates),threshold)
                         if args.classroom_dual_pass and args.classroom_enhance!="none":
-                            result=merge_poses(result+pose_observations(body,frame,regions,threshold),threshold)
+                            result=merge_poses(result+merge_poses(body_pool.scan(frame,regions,pose_candidates),threshold),threshold)
                     return result,(time.perf_counter()-t)*1000
                 def face_job():
                     t=time.perf_counter()
@@ -431,9 +486,9 @@ def run(args,cfg):
                         boxes=[FaceBox((int((x-.02)*w),int((y-.035)*h),int((x+.02)*w),int((y+.035)*h)),.9) for x,y in coords]
                         boxes=[b for b in boxes if rx1<=(b.box[0]+b.box[2])/2<rx2 and ry1<=(b.box[1]+b.box[3])/2<ry2]
                         return len(boxes),len(boxes) if args.classroom_landmarks else None,(time.perf_counter()-t)*1000,boxes
-                    boxes=detector.infer(prep,regions);valid=None
+                    boxes=merge_faces(face_pool.scan(prep,face_regions,face_candidates));valid=None
                     if args.classroom_dual_pass and args.classroom_enhance!="none":
-                        boxes=merge_faces(boxes+detector.infer(frame,regions))
+                        boxes=merge_faces(boxes+merge_faces(face_pool.scan(frame,face_regions,face_candidates)))
                     if landmark is not None:
                         valid=0
                         # Guard against measuring interpolated detail from tiny faces.
@@ -464,17 +519,24 @@ def run(args,cfg):
                 latest=sampler.latest() or {};g=latest.get("gpu_util_pct");v=latest.get("vram_used_mib")
                 proc=idx/max(time.perf_counter()-tstart,1e-7);rss=latest.get("process_rss_mib")
                 stats=dict(fps=f"{proc:.1f} / {fps:.0f}",pose=f"{pms:.1f} ms",face=f"{fms:.1f} ms" if face_enabled else "OFF",flow=f"{mms:.1f} ms",gpu=f"{g:.0f}% / {v/1024:.1f}G" if g is not None and v is not None else "N/A",ram=f"{rss/1024:.2f}G" if rss is not None else "N/A")
-                rt=time.perf_counter();display=render(frame,(counts[0],counts[1],counts[2],display_mean),display_zones,grid,roi,history,stats,ts,args.smoke,poses=poses if args.classroom_debug_detections else None,face_boxes=face_boxes if args.classroom_debug_detections else None,threshold=threshold,heatmax=args.classroom_heatmap_max,zone_faces=zone_faces,zone_cards=args.classroom_zone_cards,heatmap_style=args.classroom_heatmap_style,smooth_seconds=args.classroom_heatmap_smooth_seconds,heatmap_opacity=args.classroom_heatmap_opacity)
-                if (ow,oh)!=(w,h):display=cv2.copyMakeBorder(display,0,oh-h,0,ow-w,cv2.BORDER_CONSTANT)
-                render_ms=(time.perf_counter()-rt)*1000
-                writer.write(display);idx+=1
+                record=dict(frame=idx,enhance_ms=prep_ms,pose_ms=pms,face_ms=fms,flow_ms=mms,render_ms=None,write_submit_ms=None,loop_ms=None)
+                render_args=(frame,(counts[0],counts[1],counts[2],display_mean),list(display_zones),tuple(history),stats,ts,poses,face_boxes,zone_faces)
+                if render_executor:
+                    if pending is not None:complete_render(pending)
+                    pending=(render_executor.submit(render_write,*render_args),record)
+                else:record["render_ms"],record["write_submit_ms"]=render_write(*render_args)
+                idx+=1
                 if limit is not None and idx>=limit:ok=False
                 else:ok,frame=cap.read()
-                profile.append(dict(frame=idx-1,enhance_ms=prep_ms,pose_ms=pms,face_ms=fms,flow_ms=mms,render_ms=render_ms,loop_ms=(time.perf_counter()-t0)*1000))
+                record["loop_ms"]=(time.perf_counter()-t0)*1000;profile.append(record)
                 if idx%max(1,round(fps*2))==0:print(f"Frame {idx} | poses {counts[0]} | faces {faces} | {idx/max(time.perf_counter()-tstart,1e-7):.1f} FPS",flush=True)
+        if pending is not None:complete_render(pending)
     finally:
         cap.release()
+        if render_executor:render_executor.shutdown(wait=True)
         if executor:executor.shutdown(wait=True)
+        if body_pool:body_pool.close()
+        if face_pool:face_pool.close()
         writer.release();workers.close();sampler.close()
     wall=time.perf_counter()-tstart
     if args.async_write and len(writer.encode_ms)!=idx:raise RuntimeError("Unexpected encoded frame count")
@@ -492,6 +554,7 @@ def run(args,cfg):
     sha=hashlib.sha256()
     with source.open("rb") as f:
         for chunk in iter(lambda:f.read(1024*1024),b""):sha.update(chunk)
-    summary=dict(version=__version__,mode="classroom",synthetic_smoke_test=args.smoke,source_file=source.name,source_sha256=sha.hexdigest(),source_fps=fps,source_resolution=[w,h],frames_processed=idx,processing_fps=idx/wall,video=final.name,quality=quality,device=device,pose_providers=body.providers if body else [],face_detector="YuNet" if face_enabled else None,landmarks=bool(args.classroom_landmarks),enhancement=args.classroom_enhance,tiles=args.classroom_tiles,region_count=len(regions),flow=args.classroom_flow,roi=roi,grid=grid,heatmap_display_max_pct=args.classroom_heatmap_max,heatmap_opacity=args.classroom_heatmap_opacity,heatmap_style=args.classroom_heatmap_style,heatmap_smooth_seconds=args.classroom_heatmap_smooth_seconds,dual_pass=args.classroom_dual_pass,debug_detections=args.classroom_debug_detections,zone_cards=args.classroom_zone_cards,motion_threshold_pct_diagonal_per_second=args.classroom_motion_threshold,parallel=args.classroom_parallel,hardware=sampler.summary(),note="Counts are frame observations, not unique people or coverage estimates. Motion is fraction of ROI pixels with local temporal change and flow above threshold; camera perspective, lighting, motion blur and compression affect it. No emotion, identity or engagement inference.")
+    stage_ms={key:{"median":float(np.median([r[key] for r in profile])),"p95":float(np.percentile([r[key] for r in profile],95))} for key in ("enhance_ms","pose_ms","face_ms","flow_ms","render_ms","write_submit_ms","loop_ms")}
+    summary=dict(version=__version__,mode="classroom",synthetic_smoke_test=args.smoke,source_file=source.name,source_sha256=sha.hexdigest(),source_fps=fps,source_resolution=[w,h],frames_processed=idx,processing_fps=idx/wall,video=final.name,quality=quality,device=device,pose_providers=body.providers if body else [],face_detector="YuNet" if face_enabled else None,landmarks=bool(args.classroom_landmarks),enhancement=args.classroom_enhance,tiles=args.classroom_tiles,region_count=len(regions),pose_tiles=pose_tiles,face_tiles=face_tiles,pose_regions=len(regions),face_regions=len(face_regions) if face_enabled else 0,pose_workers=pose_workers,face_workers=face_workers,async_render=args.classroom_async_render,stage_ms=stage_ms,flow=args.classroom_flow,roi=roi,grid=grid,heatmap_display_max_pct=args.classroom_heatmap_max,heatmap_opacity=args.classroom_heatmap_opacity,heatmap_style=args.classroom_heatmap_style,heatmap_smooth_seconds=args.classroom_heatmap_smooth_seconds,dual_pass=args.classroom_dual_pass,debug_detections=args.classroom_debug_detections,zone_cards=args.classroom_zone_cards,motion_threshold_pct_diagonal_per_second=args.classroom_motion_threshold,parallel=args.classroom_parallel,hardware=sampler.summary(),note="Counts are frame observations, not unique people or coverage estimates. Motion is fraction of ROI pixels with local temporal change and flow above threshold; camera perspective, lighting, motion blur and compression affect it. No emotion, identity or engagement inference.")
     (out/"benchmark.json").write_text(json.dumps(summary,indent=2)+"\n")
     print(json.dumps(summary,indent=2));print("Complete:",out)

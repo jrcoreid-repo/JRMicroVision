@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.4
+- Opt-in parallel independent RTMO sessions and YuNet tile instances, original-order candidate union, independent pose/face tile settings, and bounded asynchronous rendering with ordered video encoding. No intentional frame skipping, model replacement or stale measurements.
+- Median and p95 stage wall times in benchmark JSON; per-frame write-submit time in profile.csv. Concurrent stages may overlap. Extra GPU sessions require additional memory; real model/CUDA throughput not measured.
+- 94 local unit tests with mock tile engines; 30 decoded synthetic frames with asynchronous rendering and identical raw CSV compared to v0.13.3.
+
 ## 0.13.3
 - Adjustable heatmap opacity (0–1, default 0.75) and more visible fixed display saturation at 8% moving pixels. Original smooth gradient and EMA retained; raw motion and detector logic unchanged. Both visualization settings recorded in benchmark.json. 92 unit tests and 30 decoded synthetic frames verified; raw CSV byte-identical to v0.13.2.
 
