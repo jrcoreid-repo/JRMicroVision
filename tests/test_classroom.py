@@ -4,7 +4,8 @@ from pathlib import Path
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
 from microvision.classroom import (tiles,enhance,FaceBox,merge_faces,pose_observations,
-    merge_poses,zone_motion,zone_face_counts,zone_dock_layout,FlowBackend,SceneFaceDetector,render)
+    merge_poses,zone_motion,zone_face_counts,zone_dock_layout,FlowBackend,SceneFaceDetector,render,
+    MotionDisplayEMA,smooth_motion_overlay)
 from microvision.tracker import Detection
 
 def detection(x,y):
@@ -73,6 +74,41 @@ class ClassModeTests(unittest.TestCase):
         self.assertEqual(l[-3:-1],(12,1));self.assertLess(l[-1],102)
         self.assertEqual(zone_dock_layout(1280,720,12,1,False)[-2],0)
         self.assertEqual(zone_dock_layout(320,180,36,.25)[-2],0)
+    def test_display_ema_time_constant(self):
+        results=[]
+        for fps in (30,120):
+            ema=MotionDisplayEMA(fps,.75)
+            ema.update([0])
+            for _ in range(fps):result=ema.update([20])
+            results.append(result[0])
+        self.assertAlmostEqual(*results,places=10)
+        self.assertGreater(results[0],0)
+        self.assertLess(results[0],20)
+    def test_display_ema_missing_and_disabled(self):
+        ema=MotionDisplayEMA(30,.75)
+        self.assertEqual(ema.update([12,5]),[12,5])
+        self.assertEqual(ema.update([None,float("nan")]),[None,None])
+        self.assertEqual(ema.update([2,0]),[2,0])
+        ema=MotionDisplayEMA(30,0)
+        ema.update([10]);self.assertEqual(ema.update([0]),[0])
+    def test_smooth_overlay_zero_and_missing(self):
+        frame=np.full((180,320,3),100,np.uint8)
+        for zones in ([None]*4,[0]*4,[0,None,0,None]):
+            out=frame.copy();smooth_motion_overlay(out,zones,(2,2),(0,0,1,1),20.)
+            np.testing.assert_array_equal(out,frame)
+    def test_smooth_overlay_gradient_and_roi(self):
+        frame=np.full((180,320,3),100,np.uint8);out=frame.copy()
+        smooth_motion_overlay(out,[0,20,0,20],(2,2),(.125,0,.875,1),20.)
+        np.testing.assert_array_equal(out[:,:40],frame[:,:40])
+        np.testing.assert_array_equal(out[:,280:],frame[:,280:])
+        self.assertGreater(len(np.unique(out[90,100:220,:],axis=0)),20)
+        self.assertLess(np.abs(out[90,159].astype(int)-out[90,160]).max(),8)
+        self.assertTrue(np.array_equal(out[90,45],frame[90,45]))
+    def test_smooth_overlay_missing_not_hotspot(self):
+        frame=np.full((180,320,3),100,np.uint8);out=frame.copy()
+        smooth_motion_overlay(out,[20,None,20,None],(2,2),(0,0,1,1),20.)
+        np.testing.assert_array_equal(out[:,200:],frame[:,200:])
+        self.assertFalse(np.array_equal(out[:,30:100],frame[:,30:100]))
     def test_hud_shape(self):
         frame=np.zeros((720,1280,3),np.uint8)
         stats=dict(fps="5 / 30",pose="10 ms",face="20 ms",flow="15 ms",gpu="N/A",ram="0.15G")

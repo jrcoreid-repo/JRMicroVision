@@ -163,6 +163,52 @@ def zone_motion(flow,shape,fps,grid,roi,threshold):
             count+=m;total+=n
     return out,100*count/total if total else None
 
+class MotionDisplayEMA:
+    """Video-time display-only smoothing. Missing samples reset their channel."""
+    def __init__(self,fps,seconds):
+        self.alpha=1. if seconds<=0 else -math.expm1(-1./(fps*seconds))
+        self.previous=[]
+    def update(self,values):
+        old=self.previous if len(self.previous)==len(values) else [None]*len(values)
+        result=[]
+        for v,p in zip(values,old):
+            if v is None or not np.isfinite(v):result.append(None)
+            elif p is None:result.append(float(v))
+            else:result.append(float(p+self.alpha*(v-p)))
+        self.previous=result
+        return list(result)
+
+def smooth_motion_overlay(out,zones,grid,roi,heatmax):
+    """Interpolate coarse measurements into a soft display, not new data.
+
+    Missing cells are transparent and cannot be treated as zero. Zero movement
+    is transparent; fixed color/opacity scale is independent of frame extrema.
+    """
+    h,w=out.shape[:2];cols,rows=grid;x1,y1,x2,y2=roi
+    a,b=round(x1*w),round(x2*w);u,v=round(y1*h),round(y2*h)
+    if a>=b or u>=v:return
+    values=np.asarray([np.nan if x is None else x for x in zones],dtype=np.float32).reshape(rows,cols)
+    valid=np.isfinite(values).astype(np.float32)
+    if not valid.any():return
+    # Do interpolation at bounded resolution for speed, then scale display.
+    sw,sh=min(320,b-a),min(240,v-u)
+    weights=cv2.resize(valid,(sw,sh),interpolation=cv2.INTER_LINEAR)
+    field=cv2.resize(np.nan_to_num(values,nan=0.),(sw,sh),interpolation=cv2.INTER_LINEAR)
+    sigma=max(.5,min(sw/cols,sh/rows)*.12)
+    weights=cv2.GaussianBlur(weights,(0,0),sigma)
+    field=cv2.GaussianBlur(field,(0,0),sigma)
+    field=np.divide(field,weights,out=np.zeros_like(field),where=weights>1e-6)
+    intensity=np.clip(field/heatmax,0,1)
+    nearest=cv2.resize(valid,(sw,sh),interpolation=cv2.INTER_NEAREST)
+    alpha=.40*np.sqrt(intensity)*np.clip(weights,0,1)*nearest
+    color=cv2.applyColorMap(np.rint(intensity*255).astype(np.uint8),cv2.COLORMAP_TURBO)
+    # Interpolate premultiplied color, not hue from transparent zero cells.
+    premul=color.astype(np.float32)*alpha[:,:,None]
+    alpha=cv2.resize(alpha,(b-a,v-u),interpolation=cv2.INTER_LINEAR)
+    premul=cv2.resize(premul,(b-a,v-u),interpolation=cv2.INTER_LINEAR)
+    tile=out[u:v,a:b]
+    tile[:]=np.clip(tile.astype(np.float32)*(1-alpha[:,:,None])+premul,0,255).astype(np.uint8)
+
 def zone_face_counts(boxes,shape,grid,roi):
     """Count current face-box observations by coarse image-space zone.
 
@@ -194,7 +240,7 @@ def zone_dock_layout(w,h,n,scale,show_cards=True):
     if rows and height>h*.38:rows=0;height=2*inset+summary_h+legend_h
     return pad,inset,gap,summary_h,legend_h,card_h,columns,rows,height
 
-def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses=None,face_boxes=None,threshold=.35,heatmax=20.,zone_faces=None,zone_cards=True):
+def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses=None,face_boxes=None,threshold=.35,heatmax=20.,zone_faces=None,zone_cards=True,heatmap_style="smooth",smooth_seconds=.75):
     """Class-level only: coarse motion heatmap, aggregate counts and timeline."""
     from PIL import Image,ImageDraw
     from .overlay import panel,fit_text,txt,WHITE,DIM
@@ -203,17 +249,20 @@ def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses
     xs=np.round(np.linspace(x1*w,x2*w,cols+1)).astype(int);ys=np.round(np.linspace(y1*h,y2*h,rows+1)).astype(int)
     # Fixed display scale, no adaptive contrast that makes static areas look active.
     palette=cv2.applyColorMap(np.arange(256,dtype=np.uint8).reshape(-1,1),cv2.COLORMAP_TURBO).reshape(-1,3)
-    for r in range(rows):
-        for c in range(cols):
-            value=zones[r*cols+c]
-            a,b=xs[c],xs[c+1];u,v=ys[r],ys[r+1]
-            if b<=a or v<=u:continue
-            if value is not None:
-                color=palette[int(np.clip(value/heatmax,0,1)*255)]
-                tile=out[u:v,a:b];blend=np.empty_like(tile);blend[:]=color
-                alpha=.05+.30*math.sqrt(min(1,max(0,value)/heatmax))
-                cv2.addWeighted(tile,1-alpha,blend,alpha,0,dst=tile)
-            cv2.rectangle(out,(a,u),(b-1,v-1),(160,155,145),1)
+    if heatmap_style=="smooth":
+        smooth_motion_overlay(out,zones,grid,roi,heatmax)
+    else:
+        for r in range(rows):
+            for c in range(cols):
+                value=zones[r*cols+c]
+                a,b=xs[c],xs[c+1];u,v=ys[r],ys[r+1]
+                if b<=a or v<=u:continue
+                if value is not None:
+                    color=palette[int(np.clip(value/heatmax,0,1)*255)]
+                    tile=out[u:v,a:b];blend=np.empty_like(tile);blend[:]=color
+                    alpha=.40*math.sqrt(min(1,max(0,value)/heatmax))
+                    cv2.addWeighted(tile,1-alpha,blend,alpha,0,dst=tile)
+                cv2.rectangle(out,(a,u),(b-1,v-1),(160,155,145),1)
     # Optional debugging overlay of current, unlabeled detections only.
     from .overlay import draw_skeleton,corner_box
     from types import SimpleNamespace
@@ -279,7 +328,8 @@ def render(frame,counts,zones,grid,roi,history,stats,timestamp,smoke=False,poses
                 end=bx+min(1,value/heatmax)*bw
                 d.rounded_rectangle((bx,by,max(bx+1,end),by+P(3)),radius=P(2),fill=rgb+(255,))
     legend_y=card_y+card_rows*(card_h+gap)
-    note="Zones: % moving pixels · F = current face boxes (not coverage)" if card_rows else "Motion heatmap · % moving pixels · detailed zones in CSV"
+    temporal=f"EMA {smooth_seconds:g}s" if smooth_seconds>0 else "RAW"
+    note=(f"Motion {temporal} · interpolated display · F = current face boxes" if heatmap_style=="smooth" else f"Motion {temporal} · F = current face boxes") if card_rows else f"Motion {temporal} · raw zones in CSV"
     fit_text(d,start,legend_y+P(1),note,F(9),inner*.66,DIM)
     lx=round(start+inner*.70+P(21));lr=round(right-P(42));ly=legend_y+P(4)
     if lr>lx:
@@ -318,6 +368,7 @@ def run(args,cfg):
     roi=tuple(args.classroom_roi);grid=tuple(args.classroom_grid)
     if not (0<=roi[0]<roi[2]<=1 and 0<=roi[1]<roi[3]<=1):raise SystemExit("--classroom-roi must be X1 Y1 X2 Y2 fractions within [0,1]")
     if not all(2<=n<=6 for n in grid):raise SystemExit("--classroom-grid supports 2–6 coarse zones per axis")
+    if not math.isfinite(args.classroom_heatmap_smooth_seconds) or not 0<=args.classroom_heatmap_smooth_seconds<=10:raise SystemExit("--classroom-heatmap-smooth-seconds must be 0–10")
     if not math.isfinite(args.classroom_heatmap_max) or not 0<args.classroom_heatmap_max<=100:raise SystemExit("--classroom-heatmap-max must be in (0,100]")
     if not math.isfinite(args.classroom_motion_threshold) or args.classroom_motion_threshold<=0:raise SystemExit("Motion threshold must be positive")
     if not math.isfinite(args.classroom_face_threshold) or not .05<=args.classroom_face_threshold<=.99:raise SystemExit("Face threshold must be 0.05–0.99")
@@ -350,6 +401,7 @@ def run(args,cfg):
     sampler=ResourceSampler(interval=.5,gpu=device=="cuda" and not args.smoke).start()
     limit=max(1,int(args.max_seconds*fps)) if args.max_seconds else None
     history=deque(maxlen=max(2,round(fps*8)));profile=[];idx=0;tstart=time.perf_counter()
+    display_ema=MotionDisplayEMA(fps,args.classroom_heatmap_smooth_seconds)
     executor=ThreadPoolExecutor(max_workers=3) if args.classroom_parallel else None
     try:
         with (out/"classroom.csv").open("w",newline="") as f,(out/"zones.csv").open("w",newline="") as z:
@@ -364,7 +416,10 @@ def run(args,cfg):
                         from .person_first import synthetic_people
                         # 6 synthetic detections deliberately exceed the old 4-slot cap.
                         result=[d for _,d in synthetic_people(frame,idx,fps,args.smoke_dropouts) if d is not None]
-                    else:result=pose_observations(body,prep,regions,threshold)
+                    else:
+                        result=pose_observations(body,prep,regions,threshold)
+                        if args.classroom_dual_pass and args.classroom_enhance!="none":
+                            result=merge_poses(result+pose_observations(body,frame,regions,threshold),threshold)
                     return result,(time.perf_counter()-t)*1000
                 def face_job():
                     t=time.perf_counter()
@@ -376,6 +431,8 @@ def run(args,cfg):
                         boxes=[b for b in boxes if rx1<=(b.box[0]+b.box[2])/2<rx2 and ry1<=(b.box[1]+b.box[3])/2<ry2]
                         return len(boxes),len(boxes) if args.classroom_landmarks else None,(time.perf_counter()-t)*1000,boxes
                     boxes=detector.infer(prep,regions);valid=None
+                    if args.classroom_dual_pass and args.classroom_enhance!="none":
+                        boxes=merge_faces(boxes+detector.infer(frame,regions))
                     if landmark is not None:
                         valid=0
                         # Guard against measuring interpolated detail from tiny faces.
@@ -397,7 +454,8 @@ def run(args,cfg):
                     futures=[executor.submit(job) for job in jobs];(poses,pms),(faces,landmarks,fms,face_boxes),(zones,mean,mms)=[x.result() for x in futures]
                 else:(poses,pms),(faces,landmarks,fms,face_boxes),(zones,mean,mms)=[job() for job in jobs]
                 # No fallback to stale poses/faces. Count observations, not identities.
-                history.append(mean);ts=idx/fps
+                display_values=display_ema.update([*zones,mean]);display_zones=display_values[:-1];display_mean=display_values[-1]
+                history.append(display_mean);ts=idx/fps
                 counts=(len(poses),faces,landmarks,mean)
                 cw.writerow([idx,f"{ts:.4f}",*["" if a is None else a for a in counts]])
                 zone_faces=zone_face_counts(face_boxes,frame.shape,grid,roi)
@@ -405,7 +463,7 @@ def run(args,cfg):
                 latest=sampler.latest() or {};g=latest.get("gpu_util_pct");v=latest.get("vram_used_mib")
                 proc=idx/max(time.perf_counter()-tstart,1e-7);rss=latest.get("process_rss_mib")
                 stats=dict(fps=f"{proc:.1f} / {fps:.0f}",pose=f"{pms:.1f} ms",face=f"{fms:.1f} ms" if face_enabled else "OFF",flow=f"{mms:.1f} ms",gpu=f"{g:.0f}% / {v/1024:.1f}G" if g is not None and v is not None else "N/A",ram=f"{rss/1024:.2f}G" if rss is not None else "N/A")
-                rt=time.perf_counter();display=render(frame,counts,zones,grid,roi,history,stats,ts,args.smoke,poses=poses if args.classroom_debug_detections else None,face_boxes=face_boxes if args.classroom_debug_detections else None,threshold=threshold,heatmax=args.classroom_heatmap_max,zone_faces=zone_faces,zone_cards=args.classroom_zone_cards)
+                rt=time.perf_counter();display=render(frame,(counts[0],counts[1],counts[2],display_mean),display_zones,grid,roi,history,stats,ts,args.smoke,poses=poses if args.classroom_debug_detections else None,face_boxes=face_boxes if args.classroom_debug_detections else None,threshold=threshold,heatmax=args.classroom_heatmap_max,zone_faces=zone_faces,zone_cards=args.classroom_zone_cards,heatmap_style=args.classroom_heatmap_style,smooth_seconds=args.classroom_heatmap_smooth_seconds)
                 if (ow,oh)!=(w,h):display=cv2.copyMakeBorder(display,0,oh-h,0,ow-w,cv2.BORDER_CONSTANT)
                 render_ms=(time.perf_counter()-rt)*1000
                 writer.write(display);idx+=1
@@ -433,6 +491,6 @@ def run(args,cfg):
     sha=hashlib.sha256()
     with source.open("rb") as f:
         for chunk in iter(lambda:f.read(1024*1024),b""):sha.update(chunk)
-    summary=dict(version=__version__,mode="classroom",synthetic_smoke_test=args.smoke,source_file=source.name,source_sha256=sha.hexdigest(),source_fps=fps,source_resolution=[w,h],frames_processed=idx,processing_fps=idx/wall,video=final.name,quality=quality,device=device,pose_providers=body.providers if body else [],face_detector="YuNet" if face_enabled else None,landmarks=bool(args.classroom_landmarks),enhancement=args.classroom_enhance,tiles=args.classroom_tiles,region_count=len(regions),flow=args.classroom_flow,roi=roi,grid=grid,heatmap_display_max_pct=args.classroom_heatmap_max,debug_detections=args.classroom_debug_detections,zone_cards=args.classroom_zone_cards,motion_threshold_pct_diagonal_per_second=args.classroom_motion_threshold,parallel=args.classroom_parallel,hardware=sampler.summary(),note="Counts are frame observations, not unique people or coverage estimates. Motion is fraction of ROI pixels with local temporal change and flow above threshold; camera perspective, lighting, motion blur and compression affect it. No emotion, identity or engagement inference.")
+    summary=dict(version=__version__,mode="classroom",synthetic_smoke_test=args.smoke,source_file=source.name,source_sha256=sha.hexdigest(),source_fps=fps,source_resolution=[w,h],frames_processed=idx,processing_fps=idx/wall,video=final.name,quality=quality,device=device,pose_providers=body.providers if body else [],face_detector="YuNet" if face_enabled else None,landmarks=bool(args.classroom_landmarks),enhancement=args.classroom_enhance,tiles=args.classroom_tiles,region_count=len(regions),flow=args.classroom_flow,roi=roi,grid=grid,heatmap_display_max_pct=args.classroom_heatmap_max,heatmap_style=args.classroom_heatmap_style,heatmap_smooth_seconds=args.classroom_heatmap_smooth_seconds,dual_pass=args.classroom_dual_pass,debug_detections=args.classroom_debug_detections,zone_cards=args.classroom_zone_cards,motion_threshold_pct_diagonal_per_second=args.classroom_motion_threshold,parallel=args.classroom_parallel,hardware=sampler.summary(),note="Counts are frame observations, not unique people or coverage estimates. Motion is fraction of ROI pixels with local temporal change and flow above threshold; camera perspective, lighting, motion blur and compression affect it. No emotion, identity or engagement inference.")
     (out/"benchmark.json").write_text(json.dumps(summary,indent=2)+"\n")
     print(json.dumps(summary,indent=2));print("Complete:",out)

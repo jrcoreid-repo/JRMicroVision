@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.2
+- Default smooth heatmap: bilinear interpolation, Gaussian spatial smoothing and fixed-scale alpha blending; display-only video-time EMA (0.75 s), matching zone cards and timeline. Raw CSV motion values unchanged. Missing observations remain missing. Optional grid style and adjustable smoothing.
+- Experimental original + enhanced detection union with duplicate suppression, opt-in via `--classroom-dual-pass`. Independent current face and body-pose observations remain separate. Models unchanged; real recall and FPS unverified.
+- 91 unit tests and 30-frame synthetic CPU smoke validated. No real classroom footage/model/CUDA benchmark.
+
 ## 0.13.1
 - Compact class-level summary, timeline, and fixed mini zone cards with moving-pixel fraction and present face-box count. Stable row-major heatmap zone labels, responsive wrapping, optional hide `--no-classroom-zone-cards`. No individual cards or emotion scoring.
 - Add coarse face-box counts to zones.csv; missing detector is blank, observed zero stays zero. No model or flow changes. 86 unit tests and 30 decoded synthetic frames with consistent six face-box observations per frame.
