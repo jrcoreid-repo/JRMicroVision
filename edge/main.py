@@ -34,6 +34,8 @@ def arguments():
     p.add_argument("--pose-model",default=POSE)
     p.add_argument("--face-model",default=FACE)
     p.add_argument("--mesh-model",default=MESH)
+    p.add_argument("--mesh-overlap",action="store_true",help="Opt-in face-first CPU mesh preprocessing overlapping pose inference")
+    p.add_argument("--mesh-workers",type=int,default=2,help="CPU-only mesh preprocessing threads when overlap is enabled (1-4)")
     p.add_argument("--mesh-preprocess",choices=["staged","yuv","rgb"],default="staged",help="Staged integer AREA, direct YUV-first or legacy RGB-first crop processing")
     p.add_argument("--mesh-presence",type=float,default=.5)
     p.add_argument("--mesh-max-faces",type=int,default=8,help="Per-frame mesh budget, 1-64; other faces retain SCRFD points")
@@ -56,6 +58,7 @@ def arguments():
             and 1<=a.cv_threads<=4 and 0<a.port<65536 and a.duration>=0
             and 0<a.pose_threshold<=1 and 0<a.face_threshold<=1 and 1<=a.motion_threshold<=255
             and 0<a.mesh_presence<=1 and 1<=a.mesh_max_faces<=64
+            and 1<=a.mesh_workers<=4 and (not a.mesh_overlap or a.ai=="mesh")
             and 16<=a.mesh_min_px<=512 and 1<=a.mesh_margin<=2 and 2<=a.main_ring<=8
             and not (a.mock and a.ai!="off")):
         p.error("Invalid dimensions/aspect, frame rate, quality, thread or model settings")

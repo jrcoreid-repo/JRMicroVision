@@ -1,5 +1,6 @@
 """Hailo-only network inference with CPU letterbox, decoding and NMS."""
 from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict, deque
 from pathlib import Path
 import time
@@ -162,10 +163,15 @@ class Profiler:
         return self.summary
 
 
-def add_mesh(cfg,cv2,model,main,seq,ts,faces,timings):
-    """Select a bounded number of faces and copy ROIs from the exact full-res frame."""
+def select_mesh_jobs(cfg,main,seq,ts,faces,timings):
+    """Select and copy a bounded set of ROIs from the exact full-res frame.
+
+    Called on the inference owner before dispatch. Jobs contain private I420
+    crops, never shared-memory views or references to mutable face metadata.
+    """
     counts=dict(detected=len(faces),eligible=0,attempted=0,accepted=0,
                 skipped_small=0,skipped_budget=0,skipped_expired=0,below_presence=0,roi_details=[])
+    jobs=[]
     w,h=cfg.width,cfg.height
     candidates=[]
     for i,face in enumerate(faces):
@@ -178,13 +184,13 @@ def add_mesh(cfg,cv2,model,main,seq,ts,faces,timings):
         else:
             candidates.append((size,i))
     counts["eligible"]=len(candidates)
-    # Largest first for this experimental baseline; no hidden exclusion.
+    # Same size-prioritized budget and ordering as the serial baseline.
     candidates.sort(key=lambda item:(-item[0],item[1]))
     for _,i in candidates[cfg.mesh_max_faces:]:
         faces[i]["mesh_status"]="budget"
         counts["skipped_budget"]+=1
     selected=[i for _,i in candidates[:cfg.mesh_max_faces]]
-    if not selected: return counts
+    if not selected: return counts,jobs
     t=time.monotonic()
     rois=[square_roi(faces[i]["box"],w,h,cfg.mesh_margin,align=cfg.mesh_preprocess=="staged") for i in selected]
     crops=main.read_exact(seq,ts,lambda buf:copy_yuv_crops(buf,w,h,rois))
@@ -192,7 +198,7 @@ def add_mesh(cfg,cv2,model,main,seq,ts,faces,timings):
     if crops is None:
         for i in selected: faces[i]["mesh_status"]="expired"
         counts["skipped_expired"]=len(selected)
-        return counts
+        return counts,jobs
     for i,roi,crop in zip(selected,rois,crops):
         if crop is None:
             faces[i]["mesh_status"]="outside"
@@ -204,19 +210,96 @@ def add_mesh(cfg,cv2,model,main,seq,ts,faces,timings):
         factor=stage_factor(roi[2]) if cfg.mesh_preprocess=="staged" else 1
         counts["roi_details"].append(dict(source=[crop_w,crop_h],square=roi[2],
                                           padding=list(pads),stage_factor=factor))
-        t=time.monotonic()
-        rgb=preprocess_crop(cv2,crop,cfg.mesh_preprocess,timings)
-        timings["mesh_preprocess"]=timings.get("mesh_preprocess",0)+(time.monotonic()-t)*1000
+        jobs.append((i,roi,crop))
+    return counts,jobs
+
+
+def prepare_mesh_input(cv2,crop,mode):
+    """CPU-only worker. Timing dictionary and pixel output are private."""
+    detail={}
+    t=time.monotonic()
+    rgb=preprocess_crop(cv2,crop,mode,detail)
+    detail["mesh_preprocess"]=(time.monotonic()-t)*1000
+    return rgb,detail
+
+
+def merge_timings(timings,detail):
+    for k,v in detail.items():
+        timings[k]=timings.get(k,0.)+v
+
+
+def finish_mesh(cfg,cv2,model,faces,counts,jobs,timings,futures=None):
+    """Run all model calls on owner; consume jobs in original selection order."""
+    if futures is not None:
+        counts["ready_at_pose_end"]=sum(f.done() for f in futures)
+    for j,(i,roi,crop) in enumerate(jobs):
+        if futures is None:
+            rgb,detail=prepare_mesh_input(cv2,crop,cfg.mesh_preprocess)
+        else:
+            t=time.monotonic()
+            rgb,detail=futures[j].result()
+            timings["mesh_prepare_wait"]=timings.get("mesh_prepare_wait",0)+(time.monotonic()-t)*1000
+        merge_timings(timings,detail)
         t=time.monotonic()
         out=model(rgb)
         timings["mesh_infer"]=timings.get("mesh_infer",0)+(time.monotonic()-t)*1000
         t=time.monotonic()
-        faces[i].update(decode_mesh(out,roi,w,h,cfg.mesh_presence))
+        faces[i].update(decode_mesh(out,roi,cfg.width,cfg.height,cfg.mesh_presence))
         timings["mesh_decode"]=timings.get("mesh_decode",0)+(time.monotonic()-t)*1000
         counts["attempted"]+=1
         if faces[i]["mesh_status"]=="ok": counts["accepted"]+=1
         else: counts["below_presence"]+=1
     return counts
+
+
+def add_mesh(cfg,cv2,model,main,seq,ts,faces,timings):
+    counts,jobs=select_mesh_jobs(cfg,main,seq,ts,faces,timings)
+    return finish_mesh(cfg,cv2,model,faces,counts,jobs,timings)
+
+
+def pose_stage(cfg,pose,rgb,geo,timings):
+    t=time.monotonic()
+    outputs=pose(rgb)
+    timings["pose_infer"]=(time.monotonic()-t)*1000
+    t=time.monotonic()
+    poses=decode_pose(outputs,geo,cfg.pose_threshold)
+    timings["pose_decode"]=(time.monotonic()-t)*1000
+    return poses
+
+
+def face_stage(cfg,face,rgb,geo,timings):
+    if face is None: return []
+    t=time.monotonic()
+    outputs=face(rgb)
+    timings["face_infer"]=(time.monotonic()-t)*1000
+    t=time.monotonic()
+    faces=decode_face(outputs,geo,cfg.face_threshold)
+    timings["face_decode"]=(time.monotonic()-t)*1000
+    return faces
+
+
+def run_models(cfg,cv2,pose,face,mesh,main,seq,ts,rgb,geo,timings,pool=None):
+    """An opt-in face-first schedule overlaps CPU mesh preparation with pose inference.
+
+    The only outstanding tasks are CPU preprocessing for this camera frame.
+    No Hailo handle or model callable is submitted to the ThreadPoolExecutor.
+    The next frame cannot start until all the current frame's tasks complete.
+    """
+    if mesh is not None and pool is not None:
+        faces=face_stage(cfg,face,rgb,geo,timings)
+        counts,jobs=select_mesh_jobs(cfg,main,seq,ts,faces,timings)
+        t=time.monotonic()
+        futures=[pool.submit(prepare_mesh_input,cv2,crop,cfg.mesh_preprocess)
+                 for _,_,crop in jobs]
+        timings["mesh_dispatch"]=(time.monotonic()-t)*1000
+        poses=pose_stage(cfg,pose,rgb,geo,timings)
+        counts=finish_mesh(cfg,cv2,mesh,faces,counts,jobs,timings,futures)
+        return poses,faces,counts
+    # v0.3.2 owner-only ordering retained as the control.
+    poses=pose_stage(cfg,pose,rgb,geo,timings)
+    faces=face_stage(cfg,face,rgb,geo,timings)
+    counts=add_mesh(cfg,cv2,mesh,main,seq,ts,faces,timings) if mesh is not None else None
+    return poses,faces,counts
 
 
 def inference(cfg,stop,source,target,stats,main=None):
@@ -230,6 +313,8 @@ def inference(cfg,stop,source,target,stats,main=None):
         pose=open_model(stack,dev,cfg.pose_model)
         face=open_model(stack,dev,cfg.face_model) if cfg.ai in ("both","mesh") else None
         mesh=open_model(stack,dev,cfg.mesh_model) if cfg.ai=="mesh" else None
+        pool=(stack.enter_context(ThreadPoolExecutor(max_workers=cfg.mesh_workers,
+                  thread_name_prefix="mesh-cpu")) if mesh is not None and cfg.mesh_overlap else None)
         profile=Profiler()
         last=0
         next_time=0.
@@ -244,28 +329,16 @@ def inference(cfg,stop,source,target,stats,main=None):
             a=np.frombuffer(payload,np.uint8).reshape(cfg.preview_height*3//2,cfg.preview_width)
             rgb,geo=letterbox(cv2,cv2.cvtColor(a,cv2.COLOR_YUV2BGR_I420))
             timings["preprocess"]=(time.monotonic()-start)*1000
-            t=time.monotonic()
-            pose_outputs=pose(rgb)
-            timings["pose_infer"]=(time.monotonic()-t)*1000
-            t=time.monotonic()
-            poses=decode_pose(pose_outputs,geo,cfg.pose_threshold)
-            timings["pose_decode"]=(time.monotonic()-t)*1000
-            faces=[]
-            if face:
-                t=time.monotonic()
-                face_outputs=face(rgb)
-                timings["face_infer"]=(time.monotonic()-t)*1000
-                t=time.monotonic()
-                faces=decode_face(face_outputs,geo,cfg.face_threshold)
-                timings["face_decode"]=(time.monotonic()-t)*1000
-            mesh_counts=add_mesh(cfg,cv2,mesh,main,seq,ts,faces,timings) if mesh else None
+            poses,faces,mesh_counts=run_models(cfg,cv2,pose,face,mesh,main,seq,ts,
+                                                    rgb,geo,timings,pool)
             timings["total"]=(time.monotonic()-start)*1000
             summary=profile.update(timings)
             meta=encode_json(dict(frame_id=seq,sensor_ns=ts,poses=poses,faces=faces,
                                   inference_ms=round(timings["total"],2),
                                   timings_ms={k:round(v,2) for k,v in timings.items()},
                                   rolling_ms=summary,mesh_counts=mesh_counts,
-                                  mesh_preprocess_mode=cfg.mesh_preprocess if mesh else None,mode=cfg.ai))
+                                  mesh_preprocess_mode=cfg.mesh_preprocess if mesh else None,
+                                  mesh_overlap=bool(pool),mesh_workers=cfg.mesh_workers if pool else 0,mode=cfg.ai))
             target.put(seq,ts,meta)
             stats.update(skipped=max(0,seq-last-1),elapsed=time.monotonic()-start,size=len(meta))
             last=seq

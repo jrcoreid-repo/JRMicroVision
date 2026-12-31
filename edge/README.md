@@ -1,4 +1,4 @@
-# JR-CORE MicroVision — Edge v0.3.2
+# JR-CORE MicroVision — Edge v0.3.3
 
 Experimental Raspberry Pi 5 + Hailo-8 pipeline for the RIIM research instrument.
 Separate from the GPU/Runpod prototype at the repository root.
@@ -225,6 +225,56 @@ one face at the same distance and then multiple faces. No laptop install,
 recording change, Hailo scheduler change or across-frame AI pipeline overlap
 in this revision. Development tests: 21 passed, 3 real OpenCV tests skipped
 in the environment without cv2. Real Pi latency/landmark quality pending.
+
+### Edge v0.3.3 — opt-in within-frame CPU/Hailo overlap
+
+User's v0.3.2 live snapshot (archive off): one detected face, 14.92 capture
+and AI FPS, 10.04 ms mean mesh preprocessing, 68.72 ms mean total,
+73.05 ms P95 total, 23.4% aggregate CPU average, 898 MiB RAM, 41.4°C.
+For three faces, the user reported ~13 FPS and showed a 12.97 FPS snapshot.
+These are exploratory snapshots with different scene geometry, not a
+controlled same-subject benchmark.
+
+The serial path is unchanged in model order: pose -> SCRFD -> each
+face's CPU preprocess and Hailo landmark call. With `--mesh-overlap`,
+the scheduler runs SCRFD first, copies only exact-frame 4K face ROIs,
+dispatches those private CPU-only crops into a reusable bounded thread
+pool, and runs the pose model on the original inference-owner thread
+while crop resize/color work is underway. Then it consumes the prepared
+inputs in the original selected-face order and runs the mesh model.
+The same process and owner thread still exclusively own every HailoRT
+model call. No concurrent VDevices, no across-frame task accumulation,
+no extra face drops, no stale overlay. Thread count is 1–4, default 2
+when overlap enabled. All tasks from one frame finish before the next
+frame begins. The pool shuts down before Hailo model contexts.
+
+```bash
+python3 -m unittest discover -s tests -v
+# Control: same v0.3.2 staged path, one OpenCV thread
+python3 main.py --ai mesh --no-archive --cv-threads 1 --duration 180
+# Experiment: CPU mesh preparation overlaps owner-thread pose invocation
+python3 main.py --ai mesh --no-archive --cv-threads 1 --mesh-overlap --mesh-workers 2 --duration 180
+```
+
+Compare the same scene, face size/count, camera settings and test duration.
+Do not use multiple OpenCV native threads in the first trial (would
+confound the CPU pool experiment). `mesh_prepare_wait` is the sum of
+owner-thread waits on prepared inputs; ready-after-pose counts completed
+CPU futures when pose stage exits, and `mesh_dispatch` is submission wall
+time. `mesh_preprocess` remains SUM of per-face task wall times and may
+overlap across threads and with Hailo; do not add overlapping stage timings
+to estimate throughput. Compare actual total stage time/P95, FPS, skips,
+CPU, pose/face inference times and landmark presence/geometry. Model order
+is changed in overlap mode, so effects include possible Hailo scheduling
+and CPU/PCIe contention. Improvement is not guaranteed. No software
+installation on laptop, recording change, cross-frame AI async scheduling,
+or tracking changes.
+
+Development tests: 24 passed, 3 real OpenCV tests skipped in the
+environment without cv2. The synthetic barrier test demonstrates two
+CPU preparation tasks can overlap the owner-thread pose call; it also
+checks owner-only Hailo mock calls, same exact frame, ordered results,
+and no processing of expired slots. Actual hardware performance untested.
 
 ### Phase 3 — laptop archive
 
