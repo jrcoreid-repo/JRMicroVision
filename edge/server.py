@@ -1,0 +1,183 @@
+"""Bounded local HTTP service; matched JPEG and pose/face metadata in one packet."""
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Condition, BoundedSemaphore, Thread
+from urllib.parse import urlsplit, parse_qs
+import json
+import struct
+import time
+from shared import encode_json
+
+
+def cpu_ticks():
+    rows={}
+    try:
+        for line in Path("/proc/stat").read_text().splitlines():
+            fields=line.split()
+            if fields[0].startswith("cpu") and fields[0][3:].isdigit():
+                numbers=list(map(int,fields[1:9]))
+                rows[fields[0]]=(sum(numbers),numbers[3]+numbers[4])
+    except OSError: pass
+    return rows
+
+
+def sysmetrics(previous):
+    now=cpu_ticks()
+    loads={}
+    for k,(total,idle) in now.items():
+        if k in previous:
+            dt=total-previous[k][0]
+            if dt>0: loads[k]=round(100*(1-(idle-previous[k][1])/dt),1)
+    result={"cpu_percent":loads}
+    try:
+        mem=dict((x.split(":")[0],int(x.split()[1])) for x in Path("/proc/meminfo").read_text().splitlines() if len(x.split())>=2)
+        result["ram_total_mib"]=round(mem["MemTotal"]/1024)
+        result["ram_used_mib"]=round((mem["MemTotal"]-mem["MemAvailable"])/1024)
+    except (OSError,ValueError,KeyError): pass
+    try: result["temperature_c"]=round(int(Path("/sys/class/thermal/thermal_zone0/temp").read_text())/1000,1)
+    except (OSError,ValueError): pass
+    return result,now
+
+
+class Cache:
+    def __init__(self):
+        self.cv=Condition()
+        self.frames=OrderedDict()
+        self.results=OrderedDict()
+        self.latest=None; self.archive=None; self.pair=None
+        self.motion=None; self.status={}; self.analysis=None
+        self.pair_at=0.
+
+    def add_preview(self,frame):
+        self.latest=frame
+        self.frames[frame[0]]=frame
+        self.match(frame[0])
+        while len(self.frames)>24: self.frames.popitem(last=False)
+
+    def add_result(self,frame):
+        self.results[frame[0]]=json.loads(frame[2])
+        self.analysis=frame
+        self.match(frame[0])
+        while len(self.results)>24: self.results.popitem(last=False)
+
+    def match(self,seq):
+        if seq in self.frames and seq in self.results and (self.pair is None or seq>self.pair[0][0]):
+            self.pair=(self.frames[seq],self.results[seq])
+            self.pair_at=time.monotonic()
+
+    def pick(self,after,archive,ai):
+        if archive: return (self.archive,None) if self.archive and self.archive[0]>after else None
+        if ai and self.pair and time.monotonic()-self.pair_at<.8:
+            return self.pair if self.pair[0][0]>after else None
+        return (self.latest,None) if self.latest and self.latest[0]>after else None
+
+
+def packet(frame, metadata):
+    seq,ts,jpeg=frame
+    header=encode_json(dict(frame_id=seq,sensor_ns=ts,analysis=metadata))
+    return struct.pack("<I",len(header))+header+jpeg
+
+
+class BoundedHTTP(ThreadingHTTPServer):
+    daemon_threads=True
+    allow_reuse_address=True
+    def __init__(self,address,handler):
+        self.limit=BoundedSemaphore(8)
+        super().__init__(address,handler)
+    def process_request(self,request,address):
+        if not self.limit.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try: super().process_request(request,address)
+        except BaseException:
+            self.limit.release(); raise
+    def process_request_thread(self,request,address):
+        try: super().process_request_thread(request,address)
+        finally: self.limit.release()
+
+
+def serve(cfg,stop,preview,archive,results,motion,stats,health):
+    cache=Cache()
+    page=Path(__file__).with_name("viewer.html").read_bytes()
+    class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(4)
+        def log_message(self,*args): pass
+        def respond(self,code,data=b"",kind="application/octet-stream"):
+            self.send_response(code)
+            self.send_header("Content-Type",kind)
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Content-Length",str(len(data)))
+            self.end_headers()
+            if data: self.wfile.write(data)
+        def do_GET(self):
+            try: self.route()
+            except (BrokenPipeError,ConnectionResetError,TimeoutError): pass
+        def route(self):
+            uri=urlsplit(self.path)
+            if uri.path=="/": return self.respond(200,page,"text/html; charset=utf-8")
+            if uri.path=="/status":
+                with cache.cv: data=encode_json(cache.status)
+                return self.respond(200,data,"application/json")
+            if uri.path=="/motion":
+                with cache.cv: data=encode_json(cache.motion)
+                return self.respond(200,data,"application/json")
+            if uri.path not in ("/frame","/archive","/analysis"): return self.respond(404,b"not found","text/plain")
+            try: after=max(0,int(parse_qs(uri.query).get("after",["0"])[0]))
+            except ValueError: return self.respond(400,b"bad after","text/plain")
+            is_archive=uri.path=="/archive"
+            if uri.path=="/analysis":
+                with cache.cv:
+                    deadline=time.monotonic()+1
+                    while (not cache.analysis or cache.analysis[0]<=after) and not stop.is_set() and time.monotonic()<deadline:
+                        cache.cv.wait(max(0,deadline-time.monotonic()))
+                    result=cache.analysis
+                if not result or result[0]<=after: return self.respond(204)
+                return self.respond(200,result[2],"application/json")
+            with cache.cv:
+                deadline=time.monotonic()+1
+                value=cache.pick(after,is_archive,cfg.ai!="off")
+                while not value and not stop.is_set() and time.monotonic()<deadline:
+                    cache.cv.wait(max(0,deadline-time.monotonic()))
+                    value=cache.pick(after,is_archive,cfg.ai!="off")
+            if not value: return self.respond(204)
+            self.respond(200,packet(*value))
+
+    server=BoundedHTTP((cfg.host,cfg.port),Handler)
+    thread=Thread(target=server.serve_forever,kwargs={"poll_interval":.1},daemon=True)
+    thread.start()
+    last=[0]*4; last_status=0.; last_stats={}; previous_cpu=cpu_ticks()
+    try:
+        while not stop.is_set():
+            start=time.monotonic()
+            items=[s.get(before) for s,before in zip((preview,archive,results,motion),last)]
+            with cache.cv:
+                for i,item in enumerate(items):
+                    if item:
+                        last[i]=item[0]
+                        if i==0: cache.add_preview(item)
+                        elif i==1: cache.archive=item
+                        elif i==2: cache.add_result(item)
+                        else: cache.motion=json.loads(item[2])
+                if any(items): cache.cv.notify_all()
+            health.update(elapsed=time.monotonic()-start)
+            now=time.monotonic()
+            if now-last_status>=1:
+                snap={name:s.snapshot() for name,s in stats.items()}
+                dt=now-last_status
+                if last_stats:
+                    for name,s in snap.items():
+                        s["fps"]=round((s["count"]-last_stats[name]["count"])/dt,2)
+                        s["mbps"]=round((s["bytes"]-last_stats[name]["bytes"])*8/1e6/dt,2)
+                system,previous_cpu=sysmetrics(previous_cpu)
+                with cache.cv:
+                    cache.status=dict(version="edge-v0.2",mock=cfg.mock,ai=cfg.ai,
+                        resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
+                        stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None)
+                last_status=now; last_stats=snap
+            stop.wait(.005)
+    finally:
+        with cache.cv: cache.cv.notify_all()
+        server.shutdown(); server.server_close(); thread.join(timeout=2)
