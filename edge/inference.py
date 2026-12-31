@@ -8,6 +8,7 @@ import numpy as np
 from shared import encode_json
 from workers import configure_opencv
 from mesh import square_roi, copy_yuv_crops, preprocess_crop, decode_mesh, stage_factor
+from detector import letterbox_i420, tile_regions, copy_tiles, restore_tile
 
 POSE = "/usr/share/hailo-models/yolov8s_pose_h8.hef"
 FACE = "/usr/share/hailo-models/scrfd_2.5g_h8l.hef"
@@ -271,14 +272,68 @@ def face_stage(cfg,face,rgb,geo,timings):
     if face is None: return []
     t=time.monotonic()
     outputs=face(rgb)
-    timings["face_infer"]=(time.monotonic()-t)*1000
+    timings["face_infer"]=timings.get("face_infer",0)+(time.monotonic()-t)*1000
     t=time.monotonic()
     faces=decode_face(outputs,geo,cfg.face_threshold)
-    timings["face_decode"]=(time.monotonic()-t)*1000
+    timings["face_decode"]=timings.get("face_decode",0)+(time.monotonic()-t)*1000
     return faces
 
 
-def run_models(cfg,cv2,pose,face,mesh,main,seq,ts,rgb,geo,timings,pool=None):
+def detect_faces(cfg,cv2,face,main,seq,ts,rgb,geo,timings):
+    """Optional full-frame + four exact-source tiles; one Hailo owner, no stale pixels."""
+    faces=face_stage(cfg,face,rgb,geo,timings)
+    if face is None:
+        return [],None
+    for f in faces:
+        f["detection_source"]="global"
+    detail=dict(global_count=len(faces),tile_raw_count=0,tile_calls=0,
+                tile_expired=False,merged_count=len(faces))
+    if getattr(cfg,"face_grid",1)!=2:
+        return faces,detail
+    w,h=cfg.width,cfg.height
+    regions=tile_regions(w,h)
+    t=time.monotonic()
+    crops=main.read_exact(seq,ts,lambda buf:copy_tiles(buf,w,h,regions))
+    timings["tile_copy"]=(time.monotonic()-t)*1000
+    if crops is None:
+        detail["tile_expired"]=True
+        return faces,detail
+    for region,crop in zip(regions,crops):
+        _,_,tw,th=region
+        t=time.monotonic()
+        tile_rgb,tile_geo=letterbox_i420(cv2,crop,tw,th)
+        timings["tile_preprocess"]=timings.get("tile_preprocess",0)+(time.monotonic()-t)*1000
+        detections=face_stage(cfg,face,tile_rgb,tile_geo,timings)
+        detail["tile_calls"]+=1
+        detail["tile_raw_count"]+=len(detections)
+        faces.extend(restore_tile(f,region,w,h) for f in detections)
+    t=time.monotonic()
+    if faces:
+        keep=suppress(np.array([f["box"] for f in faces]),np.array([f["score"] for f in faces]))
+        faces=[faces[i] for i in keep]
+    timings["tile_merge"]=(time.monotonic()-t)*1000
+    detail["merged_count"]=len(faces)
+    return faces,detail
+
+
+def face_diagnostics(cfg,faces,detail):
+    if detail is None:
+        return None
+    sizes=[min((f["box"][2]-f["box"][0])*cfg.width,
+               (f["box"][3]-f["box"][1])*cfg.height) for f in faces]
+    return dict(detail,source_face_min_px=sorted(round(x,1) for x in sizes),
+                size_bins={"under_48":sum(x<48 for x in sizes),
+                           "48_to_95":sum(48<=x<96 for x in sizes),
+                           "96_to_191":sum(96<=x<192 for x in sizes),
+                           "192_plus":sum(x>=192 for x in sizes)})
+
+
+def next_ai_time(start,ai_fps,camera_fps,pacing="camera"):
+    """At full camera rate, don't add a second clock or sleep after valid frames."""
+    return 0. if pacing=="camera" and ai_fps>=camera_fps else start+1/ai_fps
+
+
+def run_models(cfg,cv2,pose,face,mesh,main,seq,ts,rgb,geo,timings,pool=None,diagnostics=None):
     """An opt-in face-first schedule overlaps CPU mesh preparation with pose inference.
 
     The only outstanding tasks are CPU preprocessing for this camera frame.
@@ -286,7 +341,8 @@ def run_models(cfg,cv2,pose,face,mesh,main,seq,ts,rgb,geo,timings,pool=None):
     The next frame cannot start until all the current frame's tasks complete.
     """
     if mesh is not None and pool is not None:
-        faces=face_stage(cfg,face,rgb,geo,timings)
+        faces,detail=detect_faces(cfg,cv2,face,main,seq,ts,rgb,geo,timings)
+        if diagnostics is not None: diagnostics["face_detection"]=face_diagnostics(cfg,faces,detail)
         counts,jobs=select_mesh_jobs(cfg,main,seq,ts,faces,timings)
         t=time.monotonic()
         futures=[pool.submit(prepare_mesh_input,cv2,crop,cfg.mesh_preprocess)
@@ -297,7 +353,8 @@ def run_models(cfg,cv2,pose,face,mesh,main,seq,ts,rgb,geo,timings,pool=None):
         return poses,faces,counts
     # v0.3.2 owner-only ordering retained as the control.
     poses=pose_stage(cfg,pose,rgb,geo,timings)
-    faces=face_stage(cfg,face,rgb,geo,timings)
+    faces,detail=detect_faces(cfg,cv2,face,main,seq,ts,rgb,geo,timings)
+    if diagnostics is not None: diagnostics["face_detection"]=face_diagnostics(cfg,faces,detail)
     counts=add_mesh(cfg,cv2,mesh,main,seq,ts,faces,timings) if mesh is not None else None
     return poses,faces,counts
 
@@ -322,15 +379,19 @@ def inference(cfg,stop,source,target,stats,main=None):
             if time.monotonic()<next_time:
                 stop.wait(.005); continue
             frame=source.get(last)
-            if frame is None: stop.wait(.005); continue
+            if frame is None: stop.wait(.001 if cfg.ai_pacing=="camera" else .005); continue
             seq,ts,payload=frame
             start=time.monotonic()
             timings={}
             a=np.frombuffer(payload,np.uint8).reshape(cfg.preview_height*3//2,cfg.preview_width)
-            rgb,geo=letterbox(cv2,cv2.cvtColor(a,cv2.COLOR_YUV2BGR_I420))
+            if cfg.detector_preprocess=="yuv":
+                rgb,geo=letterbox_i420(cv2,a,cfg.preview_width,cfg.preview_height)
+            else:
+                rgb,geo=letterbox(cv2,cv2.cvtColor(a,cv2.COLOR_YUV2BGR_I420))
             timings["preprocess"]=(time.monotonic()-start)*1000
+            diagnostics={}
             poses,faces,mesh_counts=run_models(cfg,cv2,pose,face,mesh,main,seq,ts,
-                                                    rgb,geo,timings,pool)
+                                                    rgb,geo,timings,pool,diagnostics)
             timings["total"]=(time.monotonic()-start)*1000
             summary=profile.update(timings)
             meta=encode_json(dict(frame_id=seq,sensor_ns=ts,poses=poses,faces=faces,
@@ -338,8 +399,9 @@ def inference(cfg,stop,source,target,stats,main=None):
                                   timings_ms={k:round(v,2) for k,v in timings.items()},
                                   rolling_ms=summary,mesh_counts=mesh_counts,
                                   mesh_preprocess_mode=cfg.mesh_preprocess if mesh else None,
-                                  mesh_overlap=bool(pool),mesh_workers=cfg.mesh_workers if pool else 0,mode=cfg.ai))
+                                  mesh_overlap=bool(pool),mesh_workers=cfg.mesh_workers if pool else 0,mode=cfg.ai,
+                                  detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,**diagnostics))
             target.put(seq,ts,meta)
             stats.update(skipped=max(0,seq-last-1),elapsed=time.monotonic()-start,size=len(meta))
             last=seq
-            next_time=start+1/cfg.ai_fps
+            next_time=next_ai_time(start,cfg.ai_fps,cfg.fps,cfg.ai_pacing)

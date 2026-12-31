@@ -63,7 +63,7 @@ class Cache:
         self.results[frame[0]]=data
         self.analysis=frame
         self.analysis_summary={key:data.get(key) for key in
-            ("frame_id","timings_ms","rolling_ms","mesh_counts","inference_ms","mesh_preprocess_mode","mesh_overlap","mesh_workers")}
+            ("frame_id","timings_ms","rolling_ms","mesh_counts","inference_ms","mesh_preprocess_mode","mesh_overlap","mesh_workers","face_detection","face_grid","detector_preprocess")}
         self.match(frame[0])
         while len(self.results)>24: self.results.popitem(last=False)
 
@@ -159,6 +159,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health):
     thread.start()
     last=[0]*4; last_status=0.; last_stats={}; previous_cpu=cpu_ticks()
     cpu_history=deque(maxlen=30)
+    stage_history=deque(maxlen=31)
     try:
         while not stop.is_set():
             start=time.monotonic()
@@ -181,6 +182,12 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health):
                     for name,s in snap.items():
                         s["fps"]=round((s["count"]-last_stats[name]["count"])/dt,2)
                         s["mbps"]=round((s["bytes"]-last_stats[name]["bytes"])*8/1e6/dt,2)
+                stage_history.append((now,{name:s["count"] for name,s in snap.items()}))
+                if len(stage_history)>1:
+                    old_time,old_counts=stage_history[0]
+                    for name,s in snap.items():
+                        s["fps_sustained"]=round((s["count"]-old_counts[name])/(now-old_time),2)
+                        s["fps_window_s"]=round(now-old_time,2)
                 system,previous_cpu=sysmetrics(previous_cpu)
                 if system["cpu_percent"]:
                     mean=sum(system["cpu_percent"].values())/len(system["cpu_percent"])
@@ -188,7 +195,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health):
                     system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
                     system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.3.3",mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
+                    cache.status=dict(version="edge-v0.3.4",sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
                         stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
                         analysis=cache.analysis_summary)
