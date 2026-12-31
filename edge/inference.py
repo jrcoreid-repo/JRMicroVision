@@ -6,7 +6,7 @@ import time
 import numpy as np
 from shared import encode_json
 from workers import configure_opencv
-from mesh import square_roi, copy_yuv_crops, preprocess_crop, decode_mesh
+from mesh import square_roi, copy_yuv_crops, preprocess_crop, decode_mesh, stage_factor
 
 POSE = "/usr/share/hailo-models/yolov8s_pose_h8.hef"
 FACE = "/usr/share/hailo-models/scrfd_2.5g_h8l.hef"
@@ -165,7 +165,7 @@ class Profiler:
 def add_mesh(cfg,cv2,model,main,seq,ts,faces,timings):
     """Select a bounded number of faces and copy ROIs from the exact full-res frame."""
     counts=dict(detected=len(faces),eligible=0,attempted=0,accepted=0,
-                skipped_small=0,skipped_budget=0,skipped_expired=0,below_presence=0)
+                skipped_small=0,skipped_budget=0,skipped_expired=0,below_presence=0,roi_details=[])
     w,h=cfg.width,cfg.height
     candidates=[]
     for i,face in enumerate(faces):
@@ -186,7 +186,7 @@ def add_mesh(cfg,cv2,model,main,seq,ts,faces,timings):
     selected=[i for _,i in candidates[:cfg.mesh_max_faces]]
     if not selected: return counts
     t=time.monotonic()
-    rois=[square_roi(faces[i]["box"],w,h,cfg.mesh_margin) for i in selected]
+    rois=[square_roi(faces[i]["box"],w,h,cfg.mesh_margin,align=cfg.mesh_preprocess=="staged") for i in selected]
     crops=main.read_exact(seq,ts,lambda buf:copy_yuv_crops(buf,w,h,rois))
     timings["mesh_crop"]=(time.monotonic()-t)*1000
     if crops is None:
@@ -198,8 +198,14 @@ def add_mesh(cfg,cv2,model,main,seq,ts,faces,timings):
             faces[i]["mesh_status"]="outside"
             counts["skipped_expired"]+=1
             continue
+        packed,pads=crop
+        crop_h=packed.shape[0]*2//3
+        crop_w=packed.shape[1]
+        factor=stage_factor(roi[2]) if cfg.mesh_preprocess=="staged" else 1
+        counts["roi_details"].append(dict(source=[crop_w,crop_h],square=roi[2],
+                                          padding=list(pads),stage_factor=factor))
         t=time.monotonic()
-        rgb=preprocess_crop(cv2,crop,cfg.mesh_preprocess)
+        rgb=preprocess_crop(cv2,crop,cfg.mesh_preprocess,timings)
         timings["mesh_preprocess"]=timings.get("mesh_preprocess",0)+(time.monotonic()-t)*1000
         t=time.monotonic()
         out=model(rgb)
