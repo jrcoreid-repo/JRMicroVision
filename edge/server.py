@@ -63,7 +63,7 @@ class Cache:
         self.results[frame[0]]=data
         self.analysis=frame
         self.analysis_summary={key:data.get(key) for key in
-            ("frame_id","timings_ms","rolling_ms","mesh_counts","inference_ms")}
+            ("frame_id","timings_ms","rolling_ms","mesh_counts","inference_ms","mesh_preprocess_mode")}
         self.match(frame[0])
         while len(self.results)>24: self.results.popitem(last=False)
 
@@ -188,7 +188,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health):
                     system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
                     system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.3",mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,
+                    cache.status=dict(version="edge-v0.3.1",mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
                         stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
                         analysis=cache.analysis_summary)

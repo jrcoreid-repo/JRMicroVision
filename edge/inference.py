@@ -199,7 +199,7 @@ def add_mesh(cfg,cv2,model,main,seq,ts,faces,timings):
             counts["skipped_expired"]+=1
             continue
         t=time.monotonic()
-        rgb=preprocess_crop(cv2,crop)
+        rgb=preprocess_crop(cv2,crop,cfg.mesh_preprocess)
         timings["mesh_preprocess"]=timings.get("mesh_preprocess",0)+(time.monotonic()-t)*1000
         t=time.monotonic()
         out=model(rgb)
@@ -258,7 +258,8 @@ def inference(cfg,stop,source,target,stats,main=None):
             meta=encode_json(dict(frame_id=seq,sensor_ns=ts,poses=poses,faces=faces,
                                   inference_ms=round(timings["total"],2),
                                   timings_ms={k:round(v,2) for k,v in timings.items()},
-                                  rolling_ms=summary,mesh_counts=mesh_counts,mode=cfg.ai))
+                                  rolling_ms=summary,mesh_counts=mesh_counts,
+                                  mesh_preprocess_mode=cfg.mesh_preprocess if mesh else None,mode=cfg.ai))
             target.put(seq,ts,meta)
             stats.update(skipped=max(0,seq-last-1),elapsed=time.monotonic()-start,size=len(meta))
             last=seq

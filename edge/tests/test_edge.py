@@ -111,7 +111,7 @@ class TestEdge(unittest.TestCase):
     def test_mesh_budget_and_expired(self):
         from types import SimpleNamespace
         cfg=SimpleNamespace(width=384,height=216,mesh_min_px=48,mesh_max_faces=1,
-                            mesh_margin=1.35,mesh_presence=.5)
+                            mesh_margin=1.35,mesh_presence=.5,mesh_preprocess="yuv")
         ring=FrameRing(mp.get_context("spawn"),384*216*3//2,2)
         faces=[{"box":[0,0,.05,.05]},{"box":[.1,.1,.5,.5]},{"box":[.5,.5,.9,.8]}]
         counts=add_mesh(cfg,None,None,ring,5,500,faces,{})
@@ -124,12 +124,13 @@ class TestEdge(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import patch
         cfg=SimpleNamespace(width=384,height=216,mesh_min_px=48,mesh_max_faces=2,
-                            mesh_margin=1.35,mesh_presence=.5)
+                            mesh_margin=1.35,mesh_presence=.5,mesh_preprocess="yuv")
         ring=FrameRing(mp.get_context("spawn"),384*216*3//2,3)
         ring.put(1,100,bytes([88])*(384*216*3//2))
         ring.put(2,200,bytes([99])*(384*216*3//2))
         faces=[{"box":[.1,.1,.5,.6]}]
-        def mock_preprocess(cv2,crop):
+        def mock_preprocess(cv2,crop,mode):
+            self.assertEqual(mode,"yuv")
             self.assertTrue((crop[0]==88).all(),"must use exact matching frame")
             return np.zeros((192,192,3),dtype=np.uint8)
         def model(rgb):
