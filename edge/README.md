@@ -1,4 +1,4 @@
-# JR-CORE MicroVision — Edge v0.3
+# JR-CORE MicroVision — Edge v0.3.1
 
 Experimental Raspberry Pi 5 + Hailo-8 pipeline for the RIIM research instrument.
 Separate from the GPU/Runpod prototype at the repository root.
@@ -131,6 +131,47 @@ binding as v0.2. Three-model live execution is pending hardware validation.
   `--ai-fps 10` or reduce mesh budget. Full classroom detection still
   needs full-resolution tiles and measured recall; a resized full-frame
   detector can miss distant faces before the mesh is even invoked.
+
+### Edge v0.3.1 — YUV-first landmark preprocessing
+
+v0.3 live test (single face, archive disabled): 15 FPS capture, ~11 FPS AI,
+last AI worker time 95.13 ms, rolling mean mesh preprocessing 36.77 ms,
+CPU 30-sample average 24.6%, temperature 42.5°C. That is a snapshot and
+rolling telemetry, not a controlled full-session benchmark.
+
+The new default `--mesh-preprocess yuv` keeps the exact same synchronized
+4K ROI and square padding, but resizes Y, U, and V planes at their native
+sampling resolutions (192x192 luma, 96x96 chroma) before converting the
+192x192 I420 crop to RGB for Hailo. It also copies strided source slices
+directly into contiguous crop planes to avoid temporary flatten copies.
+No change to detection thresholds, mesh budget, crop geometry, HEFs,
+camera frame rate, frame synchronization or browser rendering behavior.
+RGB-first `--mesh-preprocess rgb` retains the v0.3 preprocessing algorithm
+for comparison, while sharing the new direct-copy crop implementation.
+
+```bash
+# Stop the previous camera process before launching either trial.
+python3 -m unittest discover -s tests -v
+python3 main.py --ai mesh --no-archive --mesh-preprocess yuv --duration 180
+# Compare the same scene, distance, lens settings, face count and lighting:
+python3 main.py --ai mesh --no-archive --mesh-preprocess rgb --duration 180
+# Optional local synthetic A/B microbenchmark, no camera or Hailo:
+python3 bench_mesh_preprocess.py
+```
+
+Dashboard displays version and preprocessing mode; compare mean/P95 of
+mesh_crop, mesh_preprocess, mesh_infer, total, skipped frames, coverage,
+presence and visible geometry under identical conditions. Mesh stage timings
+are summed per frame across attempted faces. The synthetic benchmark
+reports latency and pixel MAE for several ROI sizes; it is not a landmark
+accuracy test. Color/chroma filtering and clipping order differ between
+the paths, so byte identity and real landmark accuracy are not assumed.
+The full-quality legacy RGB path remains available if quality changes.
+
+Development checks: 17 unit tests pass without OpenCV; two real-OpenCV
+tests are skipped when cv2 is unavailable and should run on the Pi.
+Mock preview/telemetry and disabled-archive behavior tested; actual Pi
+latency improvement and sustained 15 FPS are not yet measured.
 
 ### Phase 3 — laptop archive
 
