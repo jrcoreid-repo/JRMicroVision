@@ -276,6 +276,80 @@ CPU preparation tasks can overlap the owner-thread pose call; it also
 checks owner-only Hailo mock calls, same exact frame, ordered results,
 and no processing of expired slots. Actual hardware performance untested.
 
+### Edge v0.3.4 — camera-paced engine and small-face measurement
+
+The v0.3.3 exploratory two-face snapshots with 2 and 3 mesh workers were
+13.97 and 13.99 AI FPS, 23.9% and 27.2% average aggregate CPU, 67.78 and
+69.17 ms mean model pipeline time, 72.83 and 74.38 ms P95 respectively.
+Different ROI sizes mean this is not a controlled worker-count benchmark.
+Use two workers for the next controlled test.
+
+Changes:
+- At requested AI FPS equal to camera FPS, the latest-frame input now
+  drives the worker without an additional software frame period. Idle
+  frame polling is 1 ms instead of 5 ms. For lower requested AI FPS the
+  limiter remains active. `--ai-pacing legacy` restores the old timing.
+- Opt-in `--detector-preprocess yuv` resizes the native I420 Y, U and V
+  planes before converting the resized image to RGB, rather than converting
+  the full 720p preview first. Same 640x640 detector size, RGB letterbox
+  padding and aspect-preserving coordinates (even resize dimensions).
+  Chroma sampling/clipping may differ; no quality or throughput guarantee.
+- `--face-grid 2` (mesh mode only) runs the global face detector plus
+  four overlapping 4K I420 tiles copied from the exact same camera frame.
+  Each tile spans about 60% of source width/height; at 3840x2160 that is
+  2304x1296, producing roughly 1.67x linear model-face scale relative
+  to the global pass. Map boxes/points back to full-frame coordinates
+  and apply global IoU NMS. Single Hailo owner and existing mesh budget
+  are unchanged. Expired tile frames explicitly fall back to the global
+  pass; possible missed or duplicate faces still need manual assessment.
+  Four extra SCRFD calls and CPU resizing will cost time, so this is a
+  *quality measurement mode*, not a guaranteed real-time improvement.
+- Status JSON exposes approximate sustained FPS over the latest 30
+  one-second intervals, exact-frame global/final detection counts, tile
+  calls/expiry, per-detection source short side in pixels, and size bins.
+  Current viewer is intentionally unchanged.
+- `bench_engine.py` reads only local JSON telemetry and prints interval
+  stage counts, skip deltas, and sampled face/mesh diagnostics. It saves
+  no images or files. Counts matching a manually entered scene count
+  are not precision or recall; the sampled latest result is not every
+  camera frame. No inferred emotions or student performance scores.
+
+Run the existing camera on the Pi only, with recording disabled. Keep
+the same lens, lighting, two subjects/positions and duration.
+
+```bash
+cd edge
+python3 -m unittest discover -s tests -v
+# Run each separately; stop the previous engine before the next command.
+# A: legacy pace and RGB-first control
+python3 main.py --ai mesh --no-archive --mesh-overlap --mesh-workers 2 --cv-threads 1 --ai-pacing legacy --detector-preprocess rgb
+# B: camera-paced RGB-first
+python3 main.py --ai mesh --no-archive --mesh-overlap --mesh-workers 2 --cv-threads 1 --ai-pacing camera --detector-preprocess rgb
+# C: camera-paced YUV-first
+python3 main.py --ai mesh --no-archive --mesh-overlap --mesh-workers 2 --cv-threads 1 --detector-preprocess yuv
+# D: optional quality test from a fixed distance; slower by design
+python3 main.py --ai mesh --no-archive --mesh-overlap --mesh-workers 2 --cv-threads 1 --detector-preprocess yuv --face-grid 2
+```
+
+For each test, allow the engine to warm up, then open a second SSH terminal:
+```bash
+cd ~/JRMicroVision-edge/edge
+python3 bench_engine.py --seconds 60 --expected-faces 2
+```
+
+Keep the same configuration for the 2, 4, 6 and 8 m comparison of C vs D.
+Compare detection counts and source pixel sizes, manually verify
+duplicates/misses and geometry, capture/preview/AI sustained rate, skips,
+mesh acceptance, tile expiry, mean/P95 latency and temperature. Do not
+infer a useful minimum face size solely from the 48 px mesh gate; that
+is an engineering threshold, not a validated accuracy threshold. Test
+with consenting participants. No visual redesign, heatmap change, tracking,
+asynchronous Hailo calls, or recording changes in this revision.
+
+Development: 30 tests passed, four real OpenCV tests skipped (no cv2 in
+development environment). Model execution and latency must be evaluated
+on actual Pi; no camera/Hailo test here.
+
 ### Phase 3 — laptop archive
 
 Copy only `edge/record_client.py` to a Windows laptop with Python 3 or clone the repository there. No pip dependencies for this client.
