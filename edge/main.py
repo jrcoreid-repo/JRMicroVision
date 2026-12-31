@@ -11,9 +11,9 @@ import time
 for name in ("OPENBLAS_NUM_THREADS","OMP_NUM_THREADS","MKL_NUM_THREADS","NUMEXPR_NUM_THREADS"):
     os.environ[name]="1"
 
-from shared import Slot, Stats
+from shared import Slot, Stats, FrameRing
 from workers import capture, encode, motion
-from inference import inference, POSE, FACE
+from inference import inference, POSE, FACE, MESH
 from server import serve
 
 
@@ -29,10 +29,17 @@ def arguments():
     p.add_argument("--quality",type=int,default=80)
     p.add_argument("--preview-quality",type=int,default=75)
     p.add_argument("--cv-threads",type=int,default=1)
-    p.add_argument("--ai",choices=["off","pose","both"],default="off")
+    p.add_argument("--ai",choices=["off","pose","both","mesh"],default="off")
     p.add_argument("--ai-fps",type=float,default=15)
     p.add_argument("--pose-model",default=POSE)
     p.add_argument("--face-model",default=FACE)
+    p.add_argument("--mesh-model",default=MESH)
+    p.add_argument("--mesh-presence",type=float,default=.5)
+    p.add_argument("--mesh-max-faces",type=int,default=8,help="Per-frame mesh budget, 1-64; other faces retain SCRFD points")
+    p.add_argument("--mesh-min-px",type=int,default=48,help="Minimum face short side in 4K source pixels")
+    p.add_argument("--mesh-margin",type=float,default=1.35)
+    p.add_argument("--main-ring",type=int,default=4,help="4K history slots in mesh mode")
+    p.add_argument("--no-archive",action="store_true",help="Skip 4K JPEG encoding (still acquire 4K for face crops)")
     p.add_argument("--pose-threshold",type=float,default=.35)
     p.add_argument("--face-threshold",type=float,default=.5)
     p.add_argument("--motion-fps",type=float,default=5)
@@ -47,6 +54,8 @@ def arguments():
             and 1<=a.quality<=100 and 1<=a.preview_quality<=100
             and 1<=a.cv_threads<=4 and 0<a.port<65536 and a.duration>=0
             and 0<a.pose_threshold<=1 and 0<a.face_threshold<=1 and 1<=a.motion_threshold<=255
+            and 0<a.mesh_presence<=1 and 1<=a.mesh_max_faces<=64
+            and 16<=a.mesh_min_px<=512 and 1<=a.mesh_margin<=2 and 2<=a.main_ring<=8
             and not (a.mock and a.ai!="off")):
         p.error("Invalid dimensions/aspect, frame rate, quality, thread or model settings")
     return a
@@ -55,22 +64,24 @@ def arguments():
 def run(cfg):
     ctx=mp.get_context("spawn")
     stop=ctx.Event()
-    main=Slot(ctx,cfg.width*cfg.height*3//2)
+    main=(FrameRing(ctx,cfg.width*cfg.height*3//2,cfg.main_ring) if cfg.ai=="mesh"
+          else Slot(ctx,cfg.width*cfg.height*3//2))
     low=Slot(ctx,cfg.preview_width*cfg.preview_height*3//2)
-    archive=Slot(ctx,cfg.width*cfg.height*3)
+    archive=Slot(ctx,1 if cfg.no_archive else cfg.width*cfg.height*3)
     preview=Slot(ctx,cfg.preview_width*cfg.preview_height*3)
     predictions=Slot(ctx,2*1024*1024)
     heat=Slot(ctx,128*1024)
-    names=["capture","jpeg4k","preview","motion","network"]
+    names=["capture","preview","motion","network"]
+    if not cfg.no_archive: names.append("jpeg4k")
     if cfg.ai!="off": names.append("hailo")
     stats={name:Stats(ctx) for name in names}
     jobs=[
         ("capture",capture,(cfg,stop,main,low,stats["capture"])),
-        ("jpeg4k",encode,(cfg,stop,main,archive,stats["jpeg4k"])),
         ("preview",encode,(cfg,stop,low,preview,stats["preview"],True)),
         ("motion",motion,(cfg,stop,low,heat,stats["motion"])),
     ]
-    if cfg.ai!="off": jobs.append(("hailo",inference,(cfg,stop,low,predictions,stats["hailo"])))
+    if not cfg.no_archive: jobs.append(("jpeg4k",encode,(cfg,stop,main,archive,stats["jpeg4k"])))
+    if cfg.ai!="off": jobs.append(("hailo",inference,(cfg,stop,low,predictions,stats["hailo"],main)))
     jobs.append(("network",serve,(cfg,stop,preview,archive,predictions,heat,stats,stats["network"])))
     processes=[]
     # Let the parent coordinate shutdown, without interrupting children holding locks.

@@ -1,5 +1,5 @@
 """Bounded local HTTP service; matched JPEG and pose/face metadata in one packet."""
-from collections import OrderedDict
+from collections import OrderedDict,deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Condition, BoundedSemaphore, Thread
@@ -46,7 +46,7 @@ class Cache:
         self.frames=OrderedDict()
         self.results=OrderedDict()
         self.latest=None; self.archive=None; self.pair=None
-        self.motion=None; self.status={}; self.analysis=None
+        self.motion=None; self.status={}; self.analysis=None; self.analysis_summary=None
         self.pair_at=0.
 
     def add_preview(self,frame):
@@ -56,13 +56,21 @@ class Cache:
         while len(self.frames)>24: self.frames.popitem(last=False)
 
     def add_result(self,frame):
-        self.results[frame[0]]=json.loads(frame[2])
+        data=json.loads(frame[2])
+        # A result may only be associated with its own packet identity.
+        if data.get("frame_id")!=frame[0] or data.get("sensor_ns")!=frame[1]:
+            raise ValueError("analysis frame identity mismatch")
+        self.results[frame[0]]=data
         self.analysis=frame
+        self.analysis_summary={key:data.get(key) for key in
+            ("frame_id","timings_ms","rolling_ms","mesh_counts","inference_ms")}
         self.match(frame[0])
         while len(self.results)>24: self.results.popitem(last=False)
 
     def match(self,seq):
-        if seq in self.frames and seq in self.results and (self.pair is None or seq>self.pair[0][0]):
+        if (seq in self.frames and seq in self.results
+            and self.frames[seq][1]==self.results[seq]["sensor_ns"]
+            and (self.pair is None or seq>self.pair[0][0])):
             self.pair=(self.frames[seq],self.results[seq])
             self.pair_at=time.monotonic()
 
@@ -128,6 +136,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health):
             try: after=max(0,int(parse_qs(uri.query).get("after",["0"])[0]))
             except ValueError: return self.respond(400,b"bad after","text/plain")
             is_archive=uri.path=="/archive"
+            if is_archive and cfg.no_archive: return self.respond(503,b"archive encoding disabled","text/plain")
             if uri.path=="/analysis":
                 with cache.cv:
                     deadline=time.monotonic()+1
@@ -149,6 +158,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health):
     thread=Thread(target=server.serve_forever,kwargs={"poll_interval":.1},daemon=True)
     thread.start()
     last=[0]*4; last_status=0.; last_stats={}; previous_cpu=cpu_ticks()
+    cpu_history=deque(maxlen=30)
     try:
         while not stop.is_set():
             start=time.monotonic()
@@ -172,10 +182,16 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health):
                         s["fps"]=round((s["count"]-last_stats[name]["count"])/dt,2)
                         s["mbps"]=round((s["bytes"]-last_stats[name]["bytes"])*8/1e6/dt,2)
                 system,previous_cpu=sysmetrics(previous_cpu)
+                if system["cpu_percent"]:
+                    mean=sum(system["cpu_percent"].values())/len(system["cpu_percent"])
+                    cpu_history.append(mean)
+                    system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
+                    system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.2",mock=cfg.mock,ai=cfg.ai,
+                    cache.status=dict(version="edge-v0.3",mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
-                        stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None)
+                        stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
+                        analysis=cache.analysis_summary)
                 last_status=now; last_stats=snap
             stop.wait(.005)
     finally:

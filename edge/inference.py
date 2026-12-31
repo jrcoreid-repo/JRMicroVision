@@ -1,13 +1,16 @@
 """Hailo-only network inference with CPU letterbox, decoding and NMS."""
 from contextlib import ExitStack
+from collections import defaultdict, deque
 from pathlib import Path
 import time
 import numpy as np
 from shared import encode_json
 from workers import configure_opencv
+from mesh import square_roi, copy_yuv_crops, preprocess_crop, decode_mesh
 
 POSE = "/usr/share/hailo-models/yolov8s_pose_h8.hef"
 FACE = "/usr/share/hailo-models/scrfd_2.5g_h8l.hef"
+MESH = str(Path(__file__).resolve().parent.parent / "models" / "face_landmarks_lite.hef")
 
 
 def sigmoid(x):
@@ -141,16 +144,87 @@ def open_model(stack,device,path):
     return lambda rgb: pipe.infer({name:np.ascontiguousarray(rgb[None,...])})
 
 
-def inference(cfg,stop,source,target,stats):
+class Profiler:
+    def __init__(self):
+        self.history=defaultdict(lambda:deque(maxlen=120))
+        self.summary={}
+        self.refreshed=0.
+
+    def update(self, timings):
+        for name,ms in timings.items():
+            self.history[name].append(ms)
+        now=time.monotonic()
+        if now-self.refreshed>=1:
+            self.summary={name:dict(samples=len(values),mean=round(float(np.mean(values)),2),
+                                    p95=round(float(np.percentile(values,95)),2))
+                          for name,values in self.history.items()}
+            self.refreshed=now
+        return self.summary
+
+
+def add_mesh(cfg,cv2,model,main,seq,ts,faces,timings):
+    """Select a bounded number of faces and copy ROIs from the exact full-res frame."""
+    counts=dict(detected=len(faces),eligible=0,attempted=0,accepted=0,
+                skipped_small=0,skipped_budget=0,skipped_expired=0,below_presence=0)
+    w,h=cfg.width,cfg.height
+    candidates=[]
+    for i,face in enumerate(faces):
+        x1,y1,x2,y2=face["box"]
+        size=min((x2-x1)*w,(y2-y1)*h)
+        face["source_face_min_px"]=round(size,1)
+        if size<cfg.mesh_min_px:
+            face["mesh_status"]="small"
+            counts["skipped_small"]+=1
+        else:
+            candidates.append((size,i))
+    counts["eligible"]=len(candidates)
+    # Largest first for this experimental baseline; no hidden exclusion.
+    candidates.sort(key=lambda item:(-item[0],item[1]))
+    for _,i in candidates[cfg.mesh_max_faces:]:
+        faces[i]["mesh_status"]="budget"
+        counts["skipped_budget"]+=1
+    selected=[i for _,i in candidates[:cfg.mesh_max_faces]]
+    if not selected: return counts
+    t=time.monotonic()
+    rois=[square_roi(faces[i]["box"],w,h,cfg.mesh_margin) for i in selected]
+    crops=main.read_exact(seq,ts,lambda buf:copy_yuv_crops(buf,w,h,rois))
+    timings["mesh_crop"]=(time.monotonic()-t)*1000
+    if crops is None:
+        for i in selected: faces[i]["mesh_status"]="expired"
+        counts["skipped_expired"]=len(selected)
+        return counts
+    for i,roi,crop in zip(selected,rois,crops):
+        if crop is None:
+            faces[i]["mesh_status"]="outside"
+            counts["skipped_expired"]+=1
+            continue
+        t=time.monotonic()
+        rgb=preprocess_crop(cv2,crop)
+        timings["mesh_preprocess"]=timings.get("mesh_preprocess",0)+(time.monotonic()-t)*1000
+        t=time.monotonic()
+        out=model(rgb)
+        timings["mesh_infer"]=timings.get("mesh_infer",0)+(time.monotonic()-t)*1000
+        t=time.monotonic()
+        faces[i].update(decode_mesh(out,roi,w,h,cfg.mesh_presence))
+        timings["mesh_decode"]=timings.get("mesh_decode",0)+(time.monotonic()-t)*1000
+        counts["attempted"]+=1
+        if faces[i]["mesh_status"]=="ok": counts["accepted"]+=1
+        else: counts["below_presence"]+=1
+    return counts
+
+
+def inference(cfg,stop,source,target,stats,main=None):
     from hailo_platform import VDevice,HailoSchedulingAlgorithm
     cv2=configure_opencv(cfg.cv_threads)
     params=VDevice.create_params()
     params.scheduling_algorithm=HailoSchedulingAlgorithm.ROUND_ROBIN
-    # One VDevice owner; scheduler switches between models, never competing processes.
+    # One VDevice owner; all model invocations are scheduled within this process.
     with ExitStack() as stack:
         dev=stack.enter_context(VDevice(params))
         pose=open_model(stack,dev,cfg.pose_model)
-        face=open_model(stack,dev,cfg.face_model) if cfg.ai=="both" else None
+        face=open_model(stack,dev,cfg.face_model) if cfg.ai in ("both","mesh") else None
+        mesh=open_model(stack,dev,cfg.mesh_model) if cfg.ai=="mesh" else None
+        profile=Profiler()
         last=0
         next_time=0.
         while not stop.is_set():
@@ -160,13 +234,31 @@ def inference(cfg,stop,source,target,stats):
             if frame is None: stop.wait(.005); continue
             seq,ts,payload=frame
             start=time.monotonic()
+            timings={}
             a=np.frombuffer(payload,np.uint8).reshape(cfg.preview_height*3//2,cfg.preview_width)
             rgb,geo=letterbox(cv2,cv2.cvtColor(a,cv2.COLOR_YUV2BGR_I420))
-            poses=decode_pose(pose(rgb),geo,cfg.pose_threshold)
-            faces=decode_face(face(rgb),geo,cfg.face_threshold) if face else []
+            timings["preprocess"]=(time.monotonic()-start)*1000
+            t=time.monotonic()
+            pose_outputs=pose(rgb)
+            timings["pose_infer"]=(time.monotonic()-t)*1000
+            t=time.monotonic()
+            poses=decode_pose(pose_outputs,geo,cfg.pose_threshold)
+            timings["pose_decode"]=(time.monotonic()-t)*1000
+            faces=[]
+            if face:
+                t=time.monotonic()
+                face_outputs=face(rgb)
+                timings["face_infer"]=(time.monotonic()-t)*1000
+                t=time.monotonic()
+                faces=decode_face(face_outputs,geo,cfg.face_threshold)
+                timings["face_decode"]=(time.monotonic()-t)*1000
+            mesh_counts=add_mesh(cfg,cv2,mesh,main,seq,ts,faces,timings) if mesh else None
+            timings["total"]=(time.monotonic()-start)*1000
+            summary=profile.update(timings)
             meta=encode_json(dict(frame_id=seq,sensor_ns=ts,poses=poses,faces=faces,
-                                  inference_ms=round((time.monotonic()-start)*1000,2),
-                                  mode=cfg.ai))
+                                  inference_ms=round(timings["total"],2),
+                                  timings_ms={k:round(v,2) for k,v in timings.items()},
+                                  rolling_ms=summary,mesh_counts=mesh_counts,mode=cfg.ai))
             target.put(seq,ts,meta)
             stats.update(skipped=max(0,seq-last-1),elapsed=time.monotonic()-start,size=len(meta))
             last=seq

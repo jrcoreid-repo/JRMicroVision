@@ -60,3 +60,37 @@ class Stats:
 
 def encode_json(obj):
     return json.dumps(obj, separators=(",", ":"), allow_nan=False).encode()
+
+
+class FrameRing:
+    """Bounded full-resolution history. One writer; exact-ID readers never use stale pixels."""
+    def __init__(self, ctx, capacity, count=4):
+        if count < 2:
+            raise ValueError("frame ring requires at least two slots")
+        self.slots = [Slot(ctx, capacity) for _ in range(count)]
+        self.latest = ctx.Value(ctypes.c_int64, 0)
+
+    def put(self, seq, timestamp, payload):
+        self.slots[seq % len(self.slots)].put(seq, timestamp, payload)
+        with self.latest.get_lock():
+            self.latest.value = seq
+
+    def get(self, after=0):
+        with self.latest.get_lock():
+            seq = self.latest.value
+        if seq <= after:
+            return None
+        return self.slots[seq % len(self.slots)].get(after)
+
+    def read_exact(self, seq, timestamp, reader):
+        """Apply local reader under the slot lock; return only copied data, never views."""
+        slot = self.slots[seq % len(self.slots)]
+        if not slot.lock.acquire(timeout=2):
+            raise RuntimeError("IPC exact-frame lock timeout")
+        try:
+            actual, ts, size = slot.meta[:]
+            if (actual, ts) != (seq, timestamp) or not size:
+                return None
+            return reader(memoryview(slot.data).cast("B")[:size])
+        finally:
+            slot.lock.release()

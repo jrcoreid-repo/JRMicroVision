@@ -1,4 +1,4 @@
-# JR-CORE MicroVision — Edge v0.2
+# JR-CORE MicroVision — Edge v0.3
 
 Experimental Raspberry Pi 5 + Hailo-8 pipeline for the RIIM research instrument.
 Separate from the GPU/Runpod prototype at the repository root.
@@ -8,17 +8,18 @@ Separate from the GPU/Runpod prototype at the repository root.
 ```
 IMX477 + PiSP / Picamera2 (one camera process)
     | synchronized request: frame ID, sensor timestamp
-    +-- 3840x2160 YUV420 slot --> JPEG archive process --+
+    +-- 3840x2160 YUV420 ring --> optional JPEG archive -+
     +-- 1280x720 YUV420 slot --> JPEG preview process --+--> bounded HTTP --> laptop
                               --> Hailo process -------+    clean JPEG + metadata
-                                  YOLOv8s pose + SCRFD |    Canvas2D overlay
+                                  YOLOv8s pose + SCRFD |
+                                  Face Landmarks Lite  |    Canvas2D overlay
                               --> motion process ------+    local archive client
 ```
 
 - Five independent processes with AI off; six with AI on; a supervisor joins and monitors them.
-- **Latest-only**, fixed-capacity shared-memory slots (one writer, multiple readers), with short synchronized copies, no queue of full frames, and skip counters. Not zero-copy. The full-resolution stream is unannotated; 720p preview and inference share the same camera request. Network retains at most 24 previews and 24 results, pairing exact frame IDs only. No overlay if there is no recent matching pair.
+- **Latest-only**, fixed-capacity shared-memory slots (one writer, multiple readers), with short synchronized copies, no queue of full frames, and skip counters. Not zero-copy. The full-resolution stream (if encoded) is unannotated; 720p preview and inference share the same camera request. Network retains at most 24 previews and 24 results, pairing exact frame IDs only. No overlay if there is no recent matching pair.
 - The OS schedules processes across the four CPU cores. OpenCV and common numerical thread pools default to one thread per process. This limits oversubscription but does not guarantee equal CPU load; native camera/Hailo/HTTP workers may have their own threads.
-- One Hailo VDevice with round-robin model scheduling, not independent competing Hailo instances. Models use 640×640 letterboxed data; class scores, DFL/NMS, keypoints, resize, and serialization are CPU post-processing. SCRFD returns five facial landmarks, not dense facial landmarks or emotions. Decoder geometry assumes the exact bundled HEF tensor contracts.
+- One Hailo VDevice with round-robin model scheduling, not independent competing Hailo instances. Models use 640×640 letterboxed data; class scores, DFL/NMS, keypoints, resize, and serialization are CPU post-processing. SCRFD returns five facial landmarks. Optional mesh mode runs 468-point Face Landmarks Lite per eligible face. Decoder geometry assumes the exact HEF tensor contracts.
 - Motion: 32×18 image-space luma-change grid, EMA smoothing, 5 Hz by default. Not optical flow, not a physical speed, not a validated emotion/engagement metric. Exposure changes and camera movement can confound it.
 - Browser draws Canvas2D overlays, avoiding an inference GPU requirement on the laptop. Even CPU-only browsers must decode JPEG; 720p is a starting point, not a measured low-end laptop guarantee.
 - Supervised fail-stop on a crashed/stalled worker; restart manually after diagnosing. No driver modifications, automatic upgrades, automatic overclocking, or GPIO commands.
@@ -66,7 +67,70 @@ python3 main.py --ai pose --duration 120
 python3 main.py --ai both --duration 120
 ```
 
-If slow, try `--ai-fps 10`; capture stays at 15. Compare FPS, skipped frames, stage time, thermal status, RAM and per-core utilization. Do not turn every stage into multiple threads simply to raise CPU usage. With real classroom scenes, small/crowded faces may be missed because full-frame 640×640 inference discards detail. A future release should implement overlapping source-resolution tiles and cross-tile duplicate suppression, then evaluate recall against labeled consented data. No identity recognition, persistent person tracking, emotion, dense facial landmarks or micro-expression classification in this baseline.
+If slow, try `--ai-fps 10`; capture stays at 15. Compare FPS, skipped frames, stage time, thermal status, RAM and per-core utilization. Do not turn every stage into multiple threads simply to raise CPU usage. With real classroom scenes, small/crowded faces may be missed because full-frame 640×640 inference discards detail. A future release should implement overlapping source-resolution tiles and cross-tile duplicate suppression, then evaluate recall against labeled consented data. No identity recognition, persistent person tracking, emotion or micro-expression classification. Mesh mode adds experimental visible facial geometry only.
+
+### Edge v0.3 — triple-model facial geometry (Pi only)
+
+Prerequisite: the user-downloaded Hailo-8 Face Landmarks Lite HEF at
+`../models/face_landmarks_lite.hef` relative to this directory.
+The filename is resolved relative to the source tree, not the shell working directory.
+Do not upgrade HailoRT or replace the patched driver for this experiment.
+
+```bash
+hailortcli parse-hef ../models/face_landmarks_lite.hef
+hailortcli run ../models/face_landmarks_lite.hef
+# Stop any existing camera/benchmark process:
+python3 main.py --ai mesh --duration 180
+# Optional: isolate AI + preview and do not waste CPU on unused 4K JPEG archive:
+python3 main.py --ai mesh --no-archive --duration 180
+```
+
+The user measured 362.68 frame-inferences/s in the standalone landmark HEF
+benchmark, with 192x192 RGB input, conv22 (1404 values) and conv25 (one
+post-sigmoid presence score). This is face-crop inference throughput, not
+classroom frame throughput. The code uses the same scheduler and VStreams
+binding as v0.2. Three-model live execution is pending hardware validation.
+
+- In mesh mode, the main raw stream uses a four-slot I420 shared-memory ring
+  (about 47.5 MiB at 4K, 35.6 MiB more than the old single slot). The preview
+  detection ID and sensor timestamp must match the retained 4K frame.
+  The AI worker copies only even-aligned Y/U/V crop regions under the slot
+  lock, then pads/resizes them to 192x192 RGB outside the lock; it never
+  substitutes newer pixels. Both camera streams have the same aspect ratio
+  and are assumed to share a source crop; verify registration on real images.
+- Default per-frame budget: 8 largest eligible visible faces; minimum
+  face short side 48 source pixels, 1.35 square ROI expansion, presence
+  threshold 0.5. These are starting heuristics, not validated quality
+  thresholds for micro-expression measurement. All other detected faces
+  retain SCRFD geometry. Adjust with `--mesh-max-faces 16`
+  (range 1-64), `--mesh-min-px 48`, `--mesh-margin 1.35`,
+  `--mesh-presence .5`, and `--main-ring 4` (2-8 slots).
+  Dashboard shows detected, attempted, accepted and skipped/unavailable
+  crop or model-presence counts. Face ordering is not a persistent track ID.
+- Landmark output is normalized source XY plus model-relative Z (not metric
+  depth or per-landmark confidence). The browser draws visible XY points.
+  Geometry ratios are exploratory eyelid/mouth opening in pixel coordinates
+  and null for invalid/out-of-frame component points, **not emotional
+  labels, blink counts or a validated micro-expression measurement**.
+  No temporal smoothing or multi-person association implemented yet.
+- AI stage telemetry separates host preprocessing, Hailo VStream call
+  wall time (including transfer/scheduler), pose/face decode, mesh crop,
+  mesh preprocessing, mesh call total, mesh decode and total. Mesh timings
+  are sums over faces in one camera frame. Mean/P95 use up to 120 observations
+  per stage (active frames only for mesh stages). The overall worker time
+  includes additional profiling, serialization and IPC. CPU aggregate
+  uses the latest up to 30 one-second samples.
+- Use `--no-archive` to disable the 4K JPEG process and archive endpoint
+  when no recording is needed; 4K capture and exact 4K face crops are
+  unchanged. Default archive behavior and laptop receiver code are unchanged.
+- Open the existing browser URL and enable Dense landmarks. No software
+  installation or GPU inference on the laptop is needed.
+- For initial evaluation run one face, then three, then a distant scene
+  with consented subjects. Compare matched frames, crop-expired counts,
+  pose/face/mesh time and throttling. If mesh is slow, reduce
+  `--ai-fps 10` or reduce mesh budget. Full classroom detection still
+  needs full-resolution tiles and measured recall; a resized full-frame
+  detector can miss distant faces before the mesh is even invoked.
 
 ### Phase 3 — laptop archive
 
@@ -88,7 +152,7 @@ python3 main.py --mock --host 127.0.0.1 --width 640 --height 360 --preview-width
 ```
 
 Mock mode uses NumPy and Pillow, no Pi/Hailo/OpenCV. Open http://127.0.0.1:8000/.
-The mock only checks IPC, network, JPEG and motion plumbing. Unit tests cover shared slots, exact-ID synchronization, NMS and synthetic HEF-shaped decoders. No camera, real HEF execution or Pi thermal/throughput has been tested in the development environment.
+The mock only checks IPC, network, JPEG and motion plumbing. Unit tests cover shared slots, exact-ID/timestamp synchronization and ring overwrite, I420 crop/padding, ROI mapping, model output shapes, budget/expiry, profiling, NMS and synthetic HEF-shaped decoders. No camera, real HEF execution or Pi thermal/throughput has been tested in the development environment; v0.2 dual-model and standalone landmark HEF were tested on the user's Pi.
 
 ## API
 
@@ -104,5 +168,6 @@ Long polls return HTTP 204 after ~1 second if there is no new item. No authentic
 ## References
 
 - Raspberry Pi Picamera2 documentation: https://github.com/raspberrypi/picamera2
+- Model zoo Face Landmarks Lite contract: https://github.com/hailo-ai/hailo_model_zoo/blob/master/hailo_model_zoo/cfg/networks/face_landmarks_lite.yaml and https://github.com/hailo-ai/hailo_model_zoo/blob/master/hailo_model_zoo/cfg/alls/generic/face_landmarks_lite.alls (embedded normalization and presence sigmoid); coordinate convention: https://github.com/hailo-ai/hailo_model_zoo/blob/master/hailo_model_zoo/core/postprocessing/landmarks_postprocessing.py
 - HailoRT Python bindings: https://github.com/hailo-ai/hailort
 - Reference decoder mathematics for the model families: https://github.com/hailo-ai/hailo-apps/blob/main/hailo_apps/postprocess/cpp/yolov8pose_postprocess.cpp and https://github.com/hailo-ai/hailo_model_zoo/blob/master/hailo_model_zoo/core/postprocessing/face_detection/scrfd.py
