@@ -30,11 +30,14 @@ meter{width:100%;height:10px;display:block}footer{margin-top:14px;color:#8195a8;
 <div class="controls">
 <label><input type="checkbox" id="pose" checked> Skeleton</label>
 <label><input type="checkbox" id="face" checked> Face geometry</label>
+<label><input type="checkbox" id="mesh" checked> Dense landmarks</label>
 <label><input type="checkbox" id="heat"> Motion heatmap</label>
 <button id="fullscreen">Fullscreen</button><a href="/status" target="_blank" rel="noopener">Telemetry JSON</a>
 </div>
 <div class="metrics" id="metrics"></div><div id="cores"></div>
 <table><thead><tr><th>Stage</th><th>FPS / Hz</th><th>Skipped</th><th>Last ms</th><th>Age s</th></tr></thead><tbody id="stages"></tbody></table>
+<div id="meshInfo"></div>
+<table id="timingTable" hidden><thead><tr><th>AI stage</th><th>Last ms</th><th>Mean ms</th><th>P95 ms</th><th>Samples</th></tr></thead><tbody id="timings"></tbody></table>
 <footer>Local LAN · 720p default preview · Clean full-resolution archive via record_client.py. Motion means image-space luma change, not emotion or student engagement.</footer>
 <script>
 "use strict";
@@ -63,8 +66,17 @@ function draw(){
  }
  if($("pose").checked)mark(data.poses||[],"#50e1a7",true);
  if($("face").checked)mark(data.faces||[],"#f7c86a",false);
+ if($("mesh").checked){
+   ctx.fillStyle="#76e5fc";
+   // Z is model-relative geometry, NOT per-point confidence.
+   for(const face of data.faces||[]){
+      if(face.mesh_status!=="ok")continue;
+      const size=Math.max(1,w/1000);
+      for(const [x,y] of face.mesh||[]){if(x>=0&&x<=1&&y>=0&&y<=1)ctx.fillRect(x*w,y*h,size,size)}
+   }
+ }
 }
-for(const id of ["pose","face","heat"])$(id).onchange=draw;
+for(const id of ["pose","face","mesh","heat"])$(id).onchange=draw;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function video(){
  let emptySince=0;
@@ -80,7 +92,7 @@ async function video(){
    const bitmap=await createImageBitmap(new Blob([bytes.slice(4+n)],{type:"image/jpeg"}));
    lastBitmap?.close();lastBitmap=bitmap;lastHeader=header;last=header.frame_id;draw();
    const a=header.analysis;
-   $("frame").textContent="#"+last+" · "+(a?("matched · "+a.poses.length+" pose / "+a.faces.length+" face"):"clean preview");
+   $("frame").textContent="#"+last+" · "+(a?("matched · "+a.poses.length+" pose / "+a.faces.length+" face"+(a.mesh_counts?" / "+a.mesh_counts.accepted+" mesh":"")):"clean preview");
   }catch(e){$("frame").textContent="Reconnecting…";last=0;await sleep(600)}
  }
 }
@@ -93,9 +105,15 @@ async function telemetry(){
    if(status.stages){
     const s=status.stages,sys=status.system||{};
     $("state").textContent=(status.mock?"SYNTHETIC":"LAN LIVE")+" · AI "+status.ai;
-    $("metrics").replaceChildren(tile("Capture resolution",status.resolution.join(" × ")),tile("Capture FPS",s.capture.fps??"—"),tile("Archive Mbps",s.jpeg4k.mbps??"—"),tile("AI FPS",s.hailo?.fps??"off"),tile("CPU temperature",sys.temperature_c==null?"—":sys.temperature_c+" °C"),tile("RAM",sys.ram_used_mib==null?"—":sys.ram_used_mib+" MiB"));
+    $("metrics").replaceChildren(tile("Capture resolution",status.resolution.join(" × ")),tile("Capture FPS",s.capture.fps??"—"),tile("Archive Mbps",status.archive_enabled?(s.jpeg4k?.mbps??"—"):"off"),tile("AI FPS",s.hailo?.fps??"off"),tile("CPU temperature",sys.temperature_c==null?"—":sys.temperature_c+" °C"),tile("RAM",sys.ram_used_mib==null?"—":sys.ram_used_mib+" MiB"),tile("CPU 30-sample avg",sys.cpu_avg_30_samples==null?"—":sys.cpu_avg_30_samples+"%"));
     $("cores").replaceChildren(...Object.entries(sys.cpu_percent||{}).map(([core,v])=>{const x=document.createElement("span"),m=document.createElement("meter");m.min=0;m.max=100;m.value=v;x.textContent=core+" "+v+"%";x.append(m);return x}));
     $("stages").replaceChildren(...Object.entries(s).map(([name,v])=>{const tr=document.createElement("tr");for(const item of [name,v.fps??"—",v.skipped,v.last_ms,v.age_s??"—"]){const td=document.createElement("td");td.textContent=item;tr.append(td)}return tr}));
+    const a=status.analysis, counts=a?.mesh_counts;
+    $("meshInfo").textContent=counts?("Mesh: "+counts.accepted+" accepted / "+counts.attempted+" attempted / "+counts.detected+" detected · small "+counts.skipped_small+" · budget "+counts.skipped_budget+" · expired "+counts.skipped_expired+" · low presence "+counts.below_presence):"";
+    const times=a?.rolling_ms||{};
+    $("timingTable").hidden=!Object.keys(times).length;
+    $("timings").replaceChildren(...Object.entries(times).map(([name,v])=>{const tr=document.createElement("tr");for(const item of [name,a.timings_ms?.[name]??"—",v.mean,v.p95,v.samples]){const td=document.createElement("td");td.textContent=item;tr.append(td)}return tr}));
+
    }
    if(last>0&&status.stages?.preview?.count===0)last=0;
   }catch(e){$("state").textContent="Disconnected"}
