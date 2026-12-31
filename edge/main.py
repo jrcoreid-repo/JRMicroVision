@@ -34,7 +34,7 @@ def arguments():
     p.add_argument("--pose-model",default=POSE)
     p.add_argument("--face-model",default=FACE)
     p.add_argument("--mesh-model",default=MESH)
-    p.add_argument("--mesh-preprocess",choices=["yuv","rgb"],default="yuv",help="YUV-first optimized or legacy RGB-first crop processing")
+    p.add_argument("--mesh-preprocess",choices=["staged","yuv","rgb"],default="staged",help="Staged integer AREA, direct YUV-first or legacy RGB-first crop processing")
     p.add_argument("--mesh-presence",type=float,default=.5)
     p.add_argument("--mesh-max-faces",type=int,default=8,help="Per-frame mesh budget, 1-64; other faces retain SCRFD points")
     p.add_argument("--mesh-min-px",type=int,default=48,help="Minimum face short side in 4K source pixels")
