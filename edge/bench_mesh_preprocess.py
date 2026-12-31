@@ -3,7 +3,7 @@
 import argparse
 import time
 import numpy as np
-from mesh import i420_allocate,preprocess_crop
+from mesh import i420_allocate,preprocess_crop,aligned_roi_side,stage_factor
 
 
 def case(w,h):
@@ -14,10 +14,10 @@ def case(w,h):
     y[:]=np.clip(32+150*xx/max(1,w-1)+20*np.sin(yy/17)+8*((xx//13+yy//11)%2),16,235).astype(np.uint8)
     u[:]=np.broadcast_to(112+(18*np.sin(xx[:,:w//2]/41)).astype(np.int32),u.shape)
     v[:]=np.broadcast_to(134+(16*np.cos(yy[:h//2,:]/33)).astype(np.int32),v.shape)
-    side=max(w,h)
-    left=(side-w)//2
-    top=(side-h)//2
-    # Positive even input sizes chosen to make symmetric even padding.
+    side=aligned_roi_side(max(w,h))
+    left=2*((side-w)//4)
+    top=2*((side-h)//4)
+    # All paths use the same even-aligned ROI and padding for a fair pixel test.
     return packed,(left,top,side-w-left,side-h-top)
 
 
@@ -28,24 +28,31 @@ def main():
     args=parser.parse_args()
     if not 5<=args.iterations<=200: parser.error("iterations must be 5..200")
     cv2.setNumThreads(1)
-    print("Synthetic I420 crop benchmark; pixel delta is NOT landmark accuracy.")
-    print("source      RGB median/p95 ms   YUV median/p95 ms   speedup   pixel MAE")
-    for w,h in [(96,96),(384,384),(960,960),(1920,1920),(960,1440)]:
+    print("Synthetic I420 crop benchmark; all modes use the same aligned ROI.")
+    print("Pixel delta is NOT landmark accuracy. Timing is median/p95 in ms.")
+    print("source     ROI   k   RGB             YUV             staged          staged vs YUV  MAE vs YUV")
+    for w,h in [(96,96),(384,384),(960,960),(1440,1440),(960,1440),(1920,1920),
+                (1474,1474),(2302,2302),(3000,3000),(1920,3000)]:
         crop=case(w,h)
-        samples={mode:[] for mode in ("rgb","yuv")}
+        side=w+crop[1][0]+crop[1][2]
+        k=stage_factor(side)
+        modes=("rgb","yuv","staged")
+        samples={mode:[] for mode in modes}
         result={}
         for i in range(args.iterations+3):
-            # Alternate order to reduce warmup/order bias.
-            modes=("rgb","yuv") if i%2==0 else ("yuv","rgb")
-            for mode in modes:
-                start=time.perf_counter()
+            # Rotate the order to reduce warmup/order and thermal bias.
+            for mode in modes[i%3:]+modes[:i%3]:
+                begin=time.perf_counter()
                 result[mode]=preprocess_crop(cv2,crop,mode)
-                elapsed=(time.perf_counter()-start)*1000
+                elapsed=(time.perf_counter()-begin)*1000
                 if i>=3: samples[mode].append(elapsed)
-        a,b=[np.median(samples[m]) for m in ("rgb","yuv")]
-        ap,bp=[np.percentile(samples[m],95) for m in ("rgb","yuv")]
-        mae=np.abs(result["rgb"].astype(np.int16)-result["yuv"].astype(np.int16)).mean()
-        print(f"{w:4}x{h:<4}   {a:7.2f}/{ap:<7.2f}      {b:7.2f}/{bp:<7.2f}     {a/max(b,1e-9):6.2f}x   {mae:7.3f}")
+        median={m:float(np.median(samples[m])) for m in modes}
+        p95={m:float(np.percentile(samples[m],95)) for m in modes}
+        mae=np.abs(result["yuv"].astype(np.int16)-result["staged"].astype(np.int16)).mean()
+        print(f"{w:4}x{h:<4} {side:4} {k:3} "+
+              " ".join(f"{median[m]:7.2f}/{p95[m]:<7.2f}" for m in modes)+
+              f" {median['yuv']/max(median['staged'],1e-9):7.2f}x {mae:12.3f}")
+
 
 
 if __name__=="__main__": main()

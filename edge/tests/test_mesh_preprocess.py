@@ -2,7 +2,7 @@
 import unittest
 import importlib.util
 import numpy as np
-from mesh import i420_allocate,i420_planes,resize_i420_crop,preprocess_crop
+from mesh import i420_allocate,i420_planes,resize_i420_crop,preprocess_crop,aligned_roi_side,stage_factor,square_roi
 
 
 class SpyCV:
@@ -68,6 +68,61 @@ class TestYuvPath(unittest.TestCase):
         for pads in ((1,0,0,0),(-2,0,2,0),(2,0,0,0)):
             with self.assertRaises(ValueError): resize_i420_crop(cv,(crop,pads))
 
+    def test_staged_integer_then_small_area(self):
+        packed,planes=i420_allocate(1440,1440)
+        for p,v in zip(planes,(90,100,160)): p.fill(v)
+        cv=SpyCV()
+        detail={}
+        result=preprocess_crop(cv,(packed,(0,0,0,0)),"staged",detail)
+        self.assertEqual(result.shape,(192,192,3))
+        self.assertEqual(cv.calls[:2],[
+            ("resize",(1440,1440),(480,480),SpyCV.INTER_AREA),
+            ("resize",(480,480),(192,192),SpyCV.INTER_AREA)])
+        self.assertEqual(cv.calls[2:4],[
+            ("resize",(720,720),(240,240),SpyCV.INTER_AREA),
+            ("resize",(240,240),(96,96),SpyCV.INTER_AREA)])
+        self.assertIn("mesh_resize_stage1",detail)
+        self.assertIn("mesh_resize_final",detail)
+        self.assertIn("mesh_color",detail)
+
+    def test_padding_after_integer_stage_when_aligned(self):
+        packed,planes=i420_allocate(960,1440)
+        for p,v in zip(planes,(44,90,162)): p.fill(v)
+        cv=SpyCV()
+        out=resize_i420_crop(cv,(packed,(240,0,240,0)),staged=True)
+        self.assertEqual(cv.calls[:3],[
+            ("resize",(1440,960),(320,480),SpyCV.INTER_AREA),
+            ("pad",(480,320),(0,0,80,80),114),
+            ("resize",(480,480),(192,192),SpyCV.INTER_AREA)])
+        y,u,v=i420_planes(out,192,192)
+        np.testing.assert_array_equal(y[:,:32],114)
+        np.testing.assert_array_equal(y[:,32:160],44)
+        np.testing.assert_array_equal(y[:,160:],114)
+        np.testing.assert_array_equal(u[:,:16],128)
+        np.testing.assert_array_equal(v[:,16:80],162)
+
+    def test_unaligned_padding_before_stage(self):
+        packed,planes=i420_allocate(958,1440)
+        for p,v in zip(planes,(44,90,162)): p.fill(v)
+        cv=SpyCV()
+        out=resize_i420_crop(cv,(packed,(240,0,242,0)),staged=True)
+        self.assertEqual(out.shape,(288,192))
+        self.assertEqual(cv.calls[0],("pad",(1440,958),(0,0,240,242),114))
+        self.assertEqual(cv.calls[1],("resize",(1440,1440),(480,480),SpyCV.INTER_AREA))
+
+    def test_staged_alignment_preserves_cover_and_exact_divisor(self):
+        self.assertEqual(aligned_roi_side(1474),1476)
+        self.assertEqual(stage_factor(1476),3)
+        self.assertEqual(stage_factor(1920),1) # already integer-area
+        self.assertEqual(aligned_roi_side(96),96)
+        box=[.05,.1,.51,.55]
+        old=square_roi(box,3840,2160,1.35)
+        new=square_roi(box,3840,2160,1.35,align=True)
+        self.assertGreaterEqual(new[2],old[2])
+        self.assertLessEqual(new[0],old[0]);self.assertLessEqual(new[1],old[1])
+        self.assertGreaterEqual(new[0]+new[2],old[0]+old[2])
+        self.assertGreaterEqual(new[1]+new[2],old[1]+old[2])
+
     def test_small_face_uses_linear(self):
         packed,planes=i420_allocate(96,96)
         for p,v in zip(planes,(80,110,150)): p.fill(v)
@@ -87,6 +142,15 @@ class TestRealOpenCV(unittest.TestCase):
         new=preprocess_crop(cv2,(packed,(0,0,0,0)),"yuv")
         self.assertEqual(new.shape,old.shape)
         self.assertLessEqual(np.abs(old.astype(int)-new.astype(int)).max(),1)
+
+    def test_staged_uniform_color_matches_direct_yuv(self):
+        import cv2
+        packed,planes=i420_allocate(1440,1440)
+        for p,v in zip(planes,(110,105,149)): p.fill(v)
+        a=preprocess_crop(cv2,(packed,(0,0,0,0)),"yuv")
+        b=preprocess_crop(cv2,(packed,(0,0,0,0)),"staged")
+        self.assertEqual(a.shape,b.shape)
+        self.assertLessEqual(np.abs(a.astype(int)-b.astype(int)).max(),1)
 
     def test_clipped_roi_padding_matches_legacy(self):
         import cv2

@@ -2,15 +2,42 @@
 No face identity, emotion estimates, or metric 3D reconstruction.
 """
 import math
+import time
 import numpy as np
 
 
-def square_roi(box,w,h,margin=1.35):
+def aligned_roi_side(side):
+    """Expand a large square by at most 2*k-2 px for integer first-stage reduction."""
+    if side<768 or side%192==0:
+        return side
+    k=side//384
+    block=2*k
+    return ((side+block-1)//block)*block
+
+
+def stage_factor(side):
+    """Skip first stage when direct AREA already has an exact integer ratio."""
+    if side<768 or side%192==0:
+        return 1
+    for k in range(side//384,1,-1):
+        if side%(2*k)==0:
+            return k
+    return 1
+
+
+def add_time(detail,key,begin):
+    if detail is not None:
+        detail[key]=detail.get(key,0.)+(time.perf_counter()-begin)*1000
+
+
+def square_roi(box,w,h,margin=1.35,align=False):
     """Unclipped, even-aligned square in source pixels; border padding is explicit."""
     x1,y1,x2,y2=np.asarray(box,dtype=float)*[w,h,w,h]
     side=int(2*math.ceil(max(x2-x1,y2-y1)*margin/2))
     if side<2:
         raise ValueError("degenerate face")
+    if align:
+        side=aligned_roi_side(side)
     x=int(2*math.floor(((x1+x2-side)/2)/2))
     y=int(2*math.floor(((y1+y2-side)/2)/2))
     return x,y,side
@@ -58,17 +85,24 @@ def copy_yuv_crops(buffer,w,h,rois):
     return result
 
 
-def preprocess_crop_rgb(cv2,crop):
+def preprocess_crop_rgb(cv2,crop,detail=None):
     """Legacy v0.3 RGB-first preprocessing, retained for controlled A/B tests."""
     yuv,(left,top,right,bottom)=crop
+    t=time.perf_counter()
     rgb=cv2.cvtColor(yuv,cv2.COLOR_YUV2RGB_I420)
+    add_time(detail,"mesh_color",t)
     if left or top or right or bottom:
+        t=time.perf_counter()
         rgb=cv2.copyMakeBorder(rgb,top,bottom,left,right,cv2.BORDER_CONSTANT,value=(114,114,114))
+        add_time(detail,"mesh_padding",t)
     interp=cv2.INTER_AREA if max(rgb.shape[:2])>192 else cv2.INTER_LINEAR
-    return np.ascontiguousarray(cv2.resize(rgb,(192,192),interpolation=interp))
+    t=time.perf_counter()
+    rgb=np.ascontiguousarray(cv2.resize(rgb,(192,192),interpolation=interp))
+    add_time(detail,"mesh_resize_final",t)
+    return rgb
 
 
-def resize_i420_crop(cv2,crop):
+def resize_i420_crop(cv2,crop,staged=False,detail=None):
     """Resize padded I420 planes at their native sampling rates.
 
     Keep the exact source square (including padding) and output geometry.
@@ -92,31 +126,48 @@ def resize_i420_crop(cv2,crop):
     src=i420_planes(yuv,w,h)
     packed,dst=i420_allocate(192,192)
     interpolation=cv2.INTER_AREA if side>192 else cv2.INTER_LINEAR
+    k=stage_factor(side) if staged else 1
     for i,(plane,target) in enumerate(zip(src,dst)):
         factor=1 if i==0 else 2
         l,t,r,b=(p//factor for p in pads)
-        if l or t or r or b:
-            # OpenCV I420 conversion expects limited-range YUV. Neutral gray
-            # 114 RGB corresponds approximately to Y=114, U=V=128.
+        # If padding boundaries align with the integer downsample blocks,
+        # padding after stage 1 is equivalent and avoids a large padded allocation.
+        pad_late=k>1 and not any(v%k for v in (l,t,r,b,*plane.shape))
+        if not pad_late and (l or t or r or b):
+            begin=time.perf_counter()
             plane=cv2.copyMakeBorder(plane,t,b,l,r,cv2.BORDER_CONSTANT,
                                      value=114 if i==0 else 128)
+            add_time(detail,"mesh_padding",begin)
+        if k>1:
+            begin=time.perf_counter()
+            ph,pw=plane.shape
+            plane=cv2.resize(plane,(pw//k,ph//k),interpolation=cv2.INTER_AREA)
+            add_time(detail,"mesh_resize_stage1",begin)
+            if pad_late and (l or t or r or b):
+                begin=time.perf_counter()
+                plane=cv2.copyMakeBorder(plane,t//k,b//k,l//k,r//k,cv2.BORDER_CONSTANT,
+                                         value=114 if i==0 else 128)
+                add_time(detail,"mesh_padding",begin)
         length=192//factor
-        # OpenCV accepts a contiguous destination array, avoiding a resize
-        # output allocation; the returned array is checked for correctness.
+        begin=time.perf_counter()
         resized=cv2.resize(plane,(length,length),dst=target,interpolation=interpolation)
         if resized is not target and not np.shares_memory(resized,target):
             np.copyto(target,resized)
+        add_time(detail,"mesh_resize_final",begin)
     return packed
 
 
-def preprocess_crop(cv2,crop,mode="yuv"):
+def preprocess_crop(cv2,crop,mode="yuv",detail=None):
     """HEF normalization is compiled into the model; both paths return RGB UINT8."""
     if mode=="rgb":
-        return preprocess_crop_rgb(cv2,crop)
-    if mode!="yuv":
+        return preprocess_crop_rgb(cv2,crop,detail)
+    if mode not in ("yuv","staged"):
         raise ValueError(f"unknown mesh preprocessing mode: {mode}")
-    small=resize_i420_crop(cv2,crop)
-    return np.ascontiguousarray(cv2.cvtColor(small,cv2.COLOR_YUV2RGB_I420))
+    small=resize_i420_crop(cv2,crop,staged=mode=="staged",detail=detail)
+    begin=time.perf_counter()
+    rgb=np.ascontiguousarray(cv2.cvtColor(small,cv2.COLOR_YUV2RGB_I420))
+    add_time(detail,"mesh_color",begin)
+    return rgb
 
 
 def output_vector(outputs,name,size):

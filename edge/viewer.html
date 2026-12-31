@@ -104,12 +104,12 @@ async function telemetry(){
    motion=await (await fetch("/motion",{cache:"no-store"})).json();
    if(status.stages){
     const s=status.stages,sys=status.system||{};
-    $("state").textContent=(status.mock?"SYNTHETIC":"LAN LIVE")+" · "+status.version+" · AI "+status.ai+(status.mesh_preprocess?" · "+status.mesh_preprocess.toUpperCase()+" first":"");
+    $("state").textContent=(status.mock?"SYNTHETIC":"LAN LIVE")+" · "+status.version+" · AI "+status.ai+(status.mesh_preprocess?" · "+status.mesh_preprocess.toUpperCase():"");
     $("metrics").replaceChildren(tile("Capture resolution",status.resolution.join(" × ")),tile("Capture FPS",s.capture.fps??"—"),tile("Archive Mbps",status.archive_enabled?(s.jpeg4k?.mbps??"—"):"off"),tile("AI FPS",s.hailo?.fps??"off"),tile("CPU temperature",sys.temperature_c==null?"—":sys.temperature_c+" °C"),tile("RAM",sys.ram_used_mib==null?"—":sys.ram_used_mib+" MiB"),tile("CPU 30-sample avg",sys.cpu_avg_30_samples==null?"—":sys.cpu_avg_30_samples+"%"));
     $("cores").replaceChildren(...Object.entries(sys.cpu_percent||{}).map(([core,v])=>{const x=document.createElement("span"),m=document.createElement("meter");m.min=0;m.max=100;m.value=v;x.textContent=core+" "+v+"%";x.append(m);return x}));
     $("stages").replaceChildren(...Object.entries(s).map(([name,v])=>{const tr=document.createElement("tr");for(const item of [name,v.fps??"—",v.skipped,v.last_ms,v.age_s??"—"]){const td=document.createElement("td");td.textContent=item;tr.append(td)}return tr}));
     const a=status.analysis, counts=a?.mesh_counts;
-    $("meshInfo").textContent=counts?("Mesh: "+counts.accepted+" accepted / "+counts.attempted+" attempted / "+counts.detected+" detected · small "+counts.skipped_small+" · budget "+counts.skipped_budget+" · expired "+counts.skipped_expired+" · low presence "+counts.below_presence):"";
+    $("meshInfo").textContent=counts?("Mesh: "+counts.accepted+" accepted / "+counts.attempted+" attempted / "+counts.detected+" detected · small "+counts.skipped_small+" · budget "+counts.skipped_budget+" · expired "+counts.skipped_expired+" · low presence "+counts.below_presence+(counts.roi_details?.length?" · ROI "+counts.roi_details.map(r=>r.source.join("×")+" → "+r.square+"² / factor "+r.stage_factor).join(", "):"")):"";
     const times=a?.rolling_ms||{};
     $("timingTable").hidden=!Object.keys(times).length;
     $("timings").replaceChildren(...Object.entries(times).map(([name,v])=>{const tr=document.createElement("tr");for(const item of [name,a.timings_ms?.[name]??"—",v.mean,v.p95,v.samples]){const td=document.createElement("td");td.textContent=item;tr.append(td)}return tr}));

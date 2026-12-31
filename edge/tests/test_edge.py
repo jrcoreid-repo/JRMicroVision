@@ -129,7 +129,7 @@ class TestEdge(unittest.TestCase):
         ring.put(1,100,bytes([88])*(384*216*3//2))
         ring.put(2,200,bytes([99])*(384*216*3//2))
         faces=[{"box":[.1,.1,.5,.6]}]
-        def mock_preprocess(cv2,crop,mode):
+        def mock_preprocess(cv2,crop,mode,detail=None):
             self.assertEqual(mode,"yuv")
             self.assertTrue((crop[0]==88).all(),"must use exact matching frame")
             return np.zeros((192,192,3),dtype=np.uint8)
