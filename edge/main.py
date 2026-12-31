@@ -31,6 +31,9 @@ def arguments():
     p.add_argument("--cv-threads",type=int,default=1)
     p.add_argument("--ai",choices=["off","pose","both","mesh"],default="off")
     p.add_argument("--ai-fps",type=float,default=15)
+    p.add_argument("--ai-pacing",choices=["camera","legacy"],default="camera",help="Camera-paced at full rate or v0.3.3 software throttle/polling control")
+    p.add_argument("--detector-preprocess",choices=["rgb","yuv"],default="rgb",help="Opt-in YUV-first resize before RGB conversion for full-frame detectors")
+    p.add_argument("--face-grid",type=int,choices=[1,2],default=1,help="1=global; 2=global + overlapping 2x2 exact-frame 4K face tiles (mesh mode only)")
     p.add_argument("--pose-model",default=POSE)
     p.add_argument("--face-model",default=FACE)
     p.add_argument("--mesh-model",default=MESH)
@@ -59,6 +62,7 @@ def arguments():
             and 0<a.pose_threshold<=1 and 0<a.face_threshold<=1 and 1<=a.motion_threshold<=255
             and 0<a.mesh_presence<=1 and 1<=a.mesh_max_faces<=64
             and 1<=a.mesh_workers<=4 and (not a.mesh_overlap or a.ai=="mesh")
+            and (a.face_grid==1 or a.ai=="mesh")
             and 16<=a.mesh_min_px<=512 and 1<=a.mesh_margin<=2 and 2<=a.main_ring<=8
             and not (a.mock and a.ai!="off")):
         p.error("Invalid dimensions/aspect, frame rate, quality, thread or model settings")
