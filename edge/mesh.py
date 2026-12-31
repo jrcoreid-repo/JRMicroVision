@@ -16,38 +16,107 @@ def square_roi(box,w,h,margin=1.35):
     return x,y,side
 
 
-def copy_yuv_crops(buffer,w,h,rois):
-    """Copy only requested I420 planes from a shared frame; no full-resolution RGB conversion."""
-    expected=w*h*3//2
-    if len(buffer)!=expected or w%2 or h%2:
-        raise ValueError("unexpected I420 buffer")
+def i420_planes(buffer,w,h):
+    """Return planar Y/U/V views; dimensions must be even and bytes tightly packed."""
+    if w<=0 or h<=0 or w%2 or h%2:
+        raise ValueError("I420 dimensions must be positive and even")
     data=np.frombuffer(buffer,np.uint8)
-    y_plane=data[:w*h].reshape(h,w)
-    u_plane=data[w*h:w*h+w*h//4].reshape(h//2,w//2)
-    v_plane=data[w*h+w*h//4:].reshape(h//2,w//2)
+    y_size=w*h
+    c_size=y_size//4
+    if data.size!=y_size+2*c_size:
+        raise ValueError("unexpected I420 buffer length")
+    return (data[:y_size].reshape(h,w),
+            data[y_size:y_size+c_size].reshape(h//2,w//2),
+            data[y_size+c_size:].reshape(h//2,w//2))
+
+
+def i420_allocate(w,h):
+    """Allocate a packed I420 image and writable planar views."""
+    packed=np.empty((h*3//2,w),np.uint8)
+    return packed,i420_planes(packed,w,h)
+
+
+def copy_yuv_crops(buffer,w,h,rois):
+    """Copy only requested I420 planes from a shared frame; no full-res RGB conversion."""
+    y_plane,u_plane,v_plane=i420_planes(buffer,w,h)
     result=[]
     for x,y,side in rois:
+        if side<2 or any(v%2 for v in (x,y,side)):
+            raise ValueError("I420 crop coordinates must be even-aligned")
         x0,y0=max(0,x),max(0,y)
         x1,y1=min(w,x+side),min(h,y+side)
         if x0>=x1 or y0>=y1:
             result.append(None);continue
         ww,hh=x1-x0,y1-y0
-        local=np.empty(ww*hh*3//2,np.uint8)
-        local[:ww*hh]=y_plane[y0:y1,x0:x1].reshape(-1)
-        local[ww*hh:ww*hh+ww*hh//4]=u_plane[y0//2:y1//2,x0//2:x1//2].reshape(-1)
-        local[ww*hh+ww*hh//4:]=v_plane[y0//2:y1//2,x0//2:x1//2].reshape(-1)
-        result.append((local.reshape(hh*3//2,ww),(x0-x,y0-y,x+side-x1,y+side-y1)))
+        local,planes=i420_allocate(ww,hh)
+        # Assign strided source views directly to contiguous destination planes.
+        # Avoid .reshape(-1) on strided slices, which made temporary copies.
+        np.copyto(planes[0],y_plane[y0:y1,x0:x1])
+        np.copyto(planes[1],u_plane[y0//2:y1//2,x0//2:x1//2])
+        np.copyto(planes[2],v_plane[y0//2:y1//2,x0//2:x1//2])
+        result.append((local,(x0-x,y0-y,x+side-x1,y+side-y1)))
     return result
 
 
-def preprocess_crop(cv2,crop):
-    """Pad clipped square then resize; HEF normalization is compiled into the net."""
+def preprocess_crop_rgb(cv2,crop):
+    """Legacy v0.3 RGB-first preprocessing, retained for controlled A/B tests."""
     yuv,(left,top,right,bottom)=crop
     rgb=cv2.cvtColor(yuv,cv2.COLOR_YUV2RGB_I420)
     if left or top or right or bottom:
         rgb=cv2.copyMakeBorder(rgb,top,bottom,left,right,cv2.BORDER_CONSTANT,value=(114,114,114))
     interp=cv2.INTER_AREA if max(rgb.shape[:2])>192 else cv2.INTER_LINEAR
     return np.ascontiguousarray(cv2.resize(rgb,(192,192),interpolation=interp))
+
+
+def resize_i420_crop(cv2,crop):
+    """Resize padded I420 planes at their native sampling rates.
+
+    Keep the exact source square (including padding) and output geometry.
+    Only the 192x192 model input is converted to RGB. Chroma resampling and
+    RGB clipping happen in a different order, so this is not byte-identical
+    to RGB-first resizing.
+    """
+    yuv,pads=crop
+    if yuv.ndim!=2 or yuv.dtype!=np.uint8 or not yuv.flags.c_contiguous:
+        raise ValueError("expected contiguous packed I420 crop")
+    h=yuv.shape[0]*2//3
+    w=yuv.shape[1]
+    if yuv.shape[0]!=h*3//2:
+        raise ValueError("invalid packed I420 height")
+    left,top,right,bottom=pads
+    if any(v<0 or v%2 for v in pads):
+        raise ValueError("I420 padding must be nonnegative and even")
+    side=w+left+right
+    if side!=h+top+bottom:
+        raise ValueError("padded face ROI must be square")
+    src=i420_planes(yuv,w,h)
+    packed,dst=i420_allocate(192,192)
+    interpolation=cv2.INTER_AREA if side>192 else cv2.INTER_LINEAR
+    for i,(plane,target) in enumerate(zip(src,dst)):
+        factor=1 if i==0 else 2
+        l,t,r,b=(p//factor for p in pads)
+        if l or t or r or b:
+            # OpenCV I420 conversion expects limited-range YUV. Neutral gray
+            # 114 RGB corresponds approximately to Y=114, U=V=128.
+            plane=cv2.copyMakeBorder(plane,t,b,l,r,cv2.BORDER_CONSTANT,
+                                     value=114 if i==0 else 128)
+        length=192//factor
+        # OpenCV accepts a contiguous destination array, avoiding a resize
+        # output allocation; the returned array is checked for correctness.
+        resized=cv2.resize(plane,(length,length),dst=target,interpolation=interpolation)
+        if resized is not target and not np.shares_memory(resized,target):
+            np.copyto(target,resized)
+    return packed
+
+
+def preprocess_crop(cv2,crop,mode="yuv"):
+    """HEF normalization is compiled into the model; both paths return RGB UINT8."""
+    if mode=="rgb":
+        return preprocess_crop_rgb(cv2,crop)
+    if mode!="yuv":
+        raise ValueError(f"unknown mesh preprocessing mode: {mode}")
+    small=resize_i420_crop(cv2,crop)
+    return np.ascontiguousarray(cv2.cvtColor(small,cv2.COLOR_YUV2RGB_I420))
 
 
 def output_vector(outputs,name,size):
