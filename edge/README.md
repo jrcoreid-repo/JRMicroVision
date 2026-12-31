@@ -1,4 +1,4 @@
-# JR-CORE MicroVision — Edge v0.3.1
+# JR-CORE MicroVision — Edge v0.3.2
 
 Experimental Raspberry Pi 5 + Hailo-8 pipeline for the RIIM research instrument.
 Separate from the GPU/Runpod prototype at the repository root.
@@ -172,6 +172,59 @@ Development checks: 17 unit tests pass without OpenCV; two real-OpenCV
 tests are skipped when cv2 is unavailable and should run on the Pi.
 Mock preview/telemetry and disabled-archive behavior tested; actual Pi
 latency improvement and sustained 15 FPS are not yet measured.
+
+### Edge v0.3.2 — staged integer AREA resize and detailed ROI telemetry
+
+The user's Pi benchmark on v0.3.1 confirmed YUV-first preprocessing is quicker
+than RGB-first for several matched synthetic crops (median 1920x1920: 3.80
+vs 13.52 ms), but the clipped 960x1440 case only improved from 12.70 to
+10.62 ms. In live inference there was still ~35–42 ms mean mesh
+preprocessing on mixed-size scenes. Padding, resize ratio, memory traffic and
+native scheduling may all contribute; the benchmark did not isolate them.
+
+The default `--mesh-preprocess staged` uses the following experimental path:
+
+1. For a large ROI with a non-integer direct model resize ratio, expand its
+   square by at most 2*k-2 source pixels to align with an integer reduction
+   k (nominally floor(side/384), k>=2). Preserve the center to even-pixel
+   accuracy, never shrink the ROI, and use the actual expanded square for
+   mapping XYZ back to the original 4K frame.
+2. Resize each Y/U/V plane by an exact integer factor using INTER_AREA,
+   then resize the much smaller planes to the 192/96 target sizes with
+   INTER_AREA. When clipping/padding boundaries align with the same factor,
+   add padding after the integer reduction rather than allocating a large
+   padded image. If an ROI already has an integer direct resize ratio or
+   is small, use the previous direct YUV path to avoid unnecessary work.
+3. Convert only the final 192x192 I420 image to RGB. No model, camera
+   resolution, frame ID matching, sampling rate or mesh point count change.
+
+This is not pixel-identical to single-step AREA; small crop extent changes,
+rounding, and two-stage resampling can affect landmark quality. A/B compare
+with `--mesh-preprocess yuv` or `rgb`. No interpolation mode is advertised
+as scientifically superior without measurement.
+
+Telemetry adds ROI width/height, actual padded square size, exact stage
+factor, padding, first-stage resize, final resize and color conversion wall
+times. These component timings are nested inside aggregate mesh_preprocess
+and must NOT be added to it. Mesh timing sums across faces; component
+rolling means include only frames where that component ran. The synthetic
+benchmark compares all three modes on identical aligned input geometry and
+includes 1440 square vs clipped 1440 square to distinguish padding cost.
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 bench_mesh_preprocess.py
+# stop any previous capture application first
+python3 main.py --ai mesh --no-archive --mesh-preprocess staged --duration 180
+# baseline with exactly the previous direct method, same live scene:
+python3 main.py --ai mesh --no-archive --mesh-preprocess yuv --duration 180
+```
+
+Keep `--cv-threads 1` for the first A/B to isolate resize changes. Evaluate
+one face at the same distance and then multiple faces. No laptop install,
+recording change, Hailo scheduler change or across-frame AI pipeline overlap
+in this revision. Development tests: 21 passed, 3 real OpenCV tests skipped
+in the environment without cv2. Real Pi latency/landmark quality pending.
 
 ### Phase 3 — laptop archive
 
