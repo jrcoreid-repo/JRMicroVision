@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""JR MicroVision Edge. Launch with system Python on Raspberry Pi."""
+import argparse
+import multiprocessing as mp
+import os
+import signal
+import sys
+import time
+
+# Avoid OpenMP/BLAS oversubscription before importing numerical modules.
+for name in ("OPENBLAS_NUM_THREADS","OMP_NUM_THREADS","MKL_NUM_THREADS","NUMEXPR_NUM_THREADS"):
+    os.environ[name]="1"
+
+from shared import Slot, Stats
+from workers import capture, encode, motion
+from inference import inference, POSE, FACE
+from server import serve
+
+
+def arguments():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--host",default="10.77.0.2")
+    p.add_argument("--port",type=int,default=8000)
+    p.add_argument("--width",type=int,default=3840)
+    p.add_argument("--height",type=int,default=2160)
+    p.add_argument("--preview-width",type=int,default=1280)
+    p.add_argument("--preview-height",type=int,default=720)
+    p.add_argument("--fps",type=float,default=15)
+    p.add_argument("--quality",type=int,default=80)
+    p.add_argument("--preview-quality",type=int,default=75)
+    p.add_argument("--cv-threads",type=int,default=1)
+    p.add_argument("--ai",choices=["off","pose","both"],default="off")
+    p.add_argument("--ai-fps",type=float,default=15)
+    p.add_argument("--pose-model",default=POSE)
+    p.add_argument("--face-model",default=FACE)
+    p.add_argument("--pose-threshold",type=float,default=.35)
+    p.add_argument("--face-threshold",type=float,default=.5)
+    p.add_argument("--motion-fps",type=float,default=5)
+    p.add_argument("--motion-threshold",type=int,default=14)
+    p.add_argument("--mock",action="store_true",help="Synthetic camera; no Hailo")
+    p.add_argument("--duration",type=float,default=0,help="Stop after N seconds; 0 means unlimited")
+    a=p.parse_args()
+    if not (32<=a.preview_width<=a.width<=3840 and 18<=a.preview_height<=a.height<=2160
+            and a.width%2==a.height%2==a.preview_width%2==a.preview_height%2==0
+            and a.width*a.preview_height==a.height*a.preview_width
+            and 0<a.fps<=15 and 0<a.ai_fps<=a.fps and 0<a.motion_fps<=a.fps
+            and 1<=a.quality<=100 and 1<=a.preview_quality<=100
+            and 1<=a.cv_threads<=4 and 0<a.port<65536 and a.duration>=0
+            and 0<a.pose_threshold<=1 and 0<a.face_threshold<=1 and 1<=a.motion_threshold<=255
+            and not (a.mock and a.ai!="off")):
+        p.error("Invalid dimensions/aspect, frame rate, quality, thread or model settings")
+    return a
+
+
+def run(cfg):
+    ctx=mp.get_context("spawn")
+    stop=ctx.Event()
+    main=Slot(ctx,cfg.width*cfg.height*3//2)
+    low=Slot(ctx,cfg.preview_width*cfg.preview_height*3//2)
+    archive=Slot(ctx,cfg.width*cfg.height*3)
+    preview=Slot(ctx,cfg.preview_width*cfg.preview_height*3)
+    predictions=Slot(ctx,2*1024*1024)
+    heat=Slot(ctx,128*1024)
+    names=["capture","jpeg4k","preview","motion","network"]
+    if cfg.ai!="off": names.append("hailo")
+    stats={name:Stats(ctx) for name in names}
+    jobs=[
+        ("capture",capture,(cfg,stop,main,low,stats["capture"])),
+        ("jpeg4k",encode,(cfg,stop,main,archive,stats["jpeg4k"])),
+        ("preview",encode,(cfg,stop,low,preview,stats["preview"],True)),
+        ("motion",motion,(cfg,stop,low,heat,stats["motion"])),
+    ]
+    if cfg.ai!="off": jobs.append(("hailo",inference,(cfg,stop,low,predictions,stats["hailo"])))
+    jobs.append(("network",serve,(cfg,stop,preview,archive,predictions,heat,stats,stats["network"])))
+    processes=[]
+    # Let the parent coordinate shutdown, without interrupting children holding locks.
+    def shutdown(*_): stop.set()
+    signal.signal(signal.SIGINT,shutdown)
+    signal.signal(signal.SIGTERM,shutdown)
+    start=time.monotonic()
+    code=0
+    try:
+        for name,fn,args in jobs:
+            process=ctx.Process(name=name,target=fn,args=args)
+            process.start(); processes.append(process)
+        print(f"JR MicroVision Edge | http://{cfg.host}:{cfg.port} | AI={cfg.ai} | mock={cfg.mock}",flush=True)
+        while not stop.wait(.25):
+            for process in processes:
+                if process.exitcode is not None:
+                    print(f"Worker {process.name} exited: {process.exitcode}",file=sys.stderr,flush=True)
+                    code=1; stop.set(); break
+            now=time.monotonic()
+            if now-start>30 and not stop.is_set():
+                for name,s in stats.items():
+                    age=s.snapshot()["age_s"]
+                    if age is None or age>15:
+                        print(f"Worker {name} stalled (age {age})",file=sys.stderr,flush=True)
+                        code=1; stop.set(); break
+            if cfg.duration and now-start>=cfg.duration: stop.set()
+    finally:
+        stop.set()
+        # Shared shutdown budget; only terminate workers that fail to exit.
+        deadline=time.monotonic()+6
+        for p in processes: p.join(max(0,deadline-time.monotonic()))
+        for p in processes:
+            if p.is_alive(): p.terminate(); code=1
+        for p in processes:
+            p.join(2)
+            if p.is_alive(): p.kill(); p.join()
+            if p.exitcode not in (0,None): code=1
+        print("Edge stopped",flush=True)
+    return code
+
+
+if __name__=="__main__":
+    sys.exit(run(arguments()))
