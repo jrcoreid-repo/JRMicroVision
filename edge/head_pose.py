@@ -37,6 +37,40 @@ class HeadPoseEstimator:
     def __init__(self,cv2,width,height,hfov=70.,calibration=None):
         self.cv2=cv2;self.w=width;self.h=height
         self.k,self.dist,self.mode,self.hfov=camera_model(width,height,hfov,calibration)
+    def _fit(self,xy,size,seed=None):
+        cv=self.cv2
+        args={} if seed is None else dict(rvec=seed[0],tvec=seed[1],useExtrinsicGuess=True)
+        try:
+            ok,r,t=cv.solvePnP(MODEL,xy,self.k,self.dist,flags=cv.SOLVEPNP_ITERATIVE,**args)
+            if not ok or not np.isfinite(r).all() or not np.isfinite(t).all():
+                return None,dict(reason="solver_failed")
+            rot=cv.Rodrigues(r)[0]
+            if t.reshape(-1)[2]<=0 or np.any((MODEL@rot.T+t.reshape(1,3))[:,2]<=0):
+                return None,dict(reason="negative_depth")
+            fitted=cv.projectPoints(MODEL,r,t,self.k,self.dist)[0].reshape(-1,2)
+            err=float(np.sqrt(np.mean(np.sum((fitted-xy)**2,axis=1))))
+            if not math.isfinite(err):return None,dict(reason="nonfinite_error")
+            diag=dict(reprojection_px=round(err,3),relative_error=round(err/size,5))
+            values=angles_from_rotation(rot)
+            if values is None:return None,dict(diag,reason="euler_singularity")
+            if any(abs(v)>85 for v in values):return None,dict(diag,reason="angle_limit")
+            if err/size>MAX_REL_ERROR:return None,dict(diag,reason="reprojection_limit")
+            return (r,t,values),diag
+        except cv.error:
+            return None,dict(reason="opencv_error")
+
+    def _frontal_seed(self,xy):
+        # Eye span gives a positive-depth scale; undistort into camera rays.
+        # This is only a numerical starting point, not a reported estimate.
+        rays=self.cv2.undistortPoints(xy.reshape(-1,1,2),self.k,self.dist).reshape(-1,2)
+        eye=rays[3]-rays[2]
+        span=float(np.linalg.norm(eye))
+        if not math.isfinite(span) or span<=1e-7:return None
+        depth=64./span
+        roll=math.atan2(eye[1],eye[0])
+        return (np.array([[0.],[0.],[roll]],dtype=np.float64),
+                np.array([[rays[0,0]*depth],[rays[0,1]*depth],[depth]],dtype=np.float64))
+
     def estimate(self,face,seq,ts):
         out=dict(frame_id=seq,sensor_ns=ts,mode=self.mode,hfov_deg=self.hfov,status="mesh_unavailable")
         if face.get("mesh_status")!="ok":return out
@@ -48,21 +82,23 @@ class HeadPoseEstimator:
             if pts.shape!=(6,2) or not np.isfinite(pts).all() or not ((pts>=0)&(pts<=1)).all():return dict(out,status="invalid_landmarks")
             xy=pts*[self.w,self.h]
             if np.linalg.norm(xy[2]-xy[3])<size*.18:return dict(out,status="invalid_landmarks")
-            cv=self.cv2
-            ok,r,t=cv.solvePnP(MODEL,xy,self.k,self.dist,flags=cv.SOLVEPNP_ITERATIVE)
-            if not ok or not np.isfinite(r).all() or not np.isfinite(t).all() or t.reshape(-1)[2]<=0:return dict(out,status="fit_rejected")
-            rot=cv.Rodrigues(r)[0]
-            if np.any((MODEL@rot.T+t.reshape(1,3))[:,2]<=0):return dict(out,status="fit_rejected")
-            fitted=cv.projectPoints(MODEL,r,t,self.k,self.dist)[0].reshape(-1,2)
-            err=float(np.sqrt(np.mean(np.sum((fitted-xy)**2,axis=1))))
-            if not math.isfinite(err):return dict(out,status="fit_rejected")
-            out.update(reprojection_px=round(err,3),relative_error=round(err/size,5))
-            values=angles_from_rotation(rot)
-            if values is None or err/size>MAX_REL_ERROR or abs(values[0])>85 or abs(values[1])>85 or abs(values[2])>85:return dict(out,status="fit_rejected")
+            fit,diag=self._fit(xy,size)
+            solver="iterative"
+            if fit is None:
+                out["primary_reason"]=diag.get("reason")
+                seed=self._frontal_seed(xy)
+                if seed is not None:
+                    fit,diag=self._fit(xy,size,seed)
+                    solver="frontal_seed"
+            out.update(diag,solver=solver)
+            if fit is None:return dict(out,status="fit_rejected")
+            r,t,values=fit
             out.update(status="ok",**{k:round(v,1) for k,v in zip(ANGLE_KEYS,values)})
-            projected=cv.projectPoints(AXES,r,t,self.k,self.dist)[0].reshape(-1,2)/[self.w,self.h]
+            projected=self.cv2.projectPoints(AXES,r,t,self.k,self.dist)[0].reshape(-1,2)/[self.w,self.h]
             if np.isfinite(projected).all() and ((projected>=0)&(projected<=1)).all():
                 out["axes"]=projected.round(6).tolist()
+            else:
+                out["axes_reason"]="outside_frame"
             return out
         except (KeyError,ValueError,TypeError,IndexError,OverflowError,self.cv2.error):
-            return dict(out,status="fit_rejected")
+            return dict(out,status="fit_rejected",reason="invalid_input_or_opencv_error")
