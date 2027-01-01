@@ -49,7 +49,7 @@ def expression_samples(rec,high):
     fresh=[(int(track),v) for track,v in rec["data"].get("results",{}).items() if v["frame_id"]>high]
     return sorted(fresh,key=lambda x:x[1]["frame_id"])
 
-def export_csv(session):
+def export_csv(session,progress=None):
     session=Path(session);m=read_manifest(session)
     dest=session/"data";temp=session/"data.partial"
     if dest.exists():return dest
@@ -77,13 +77,17 @@ def export_csv(session):
         gaps=writer("history_gaps.csv",["part","first_missing_event","last_missing_event","received_utc"])
         detections=writer("observations.csv",BASE+["pose_count","face_count","mesh_accepted","source_id_gap"])
         high=0
-        for p in parts(session,m):
+        session_parts=parts(session,m);read_count=0
+        for part_index,p in enumerate(session_parts,1):
+            if progress:progress(f"Segment {part_index}/{len(session_parts)} · reading metadata")
             for filename,output in (("frames.csv",frames),("preview_frames.csv",preview_frames)):
                 if output is None or not (p/filename).exists():continue
                 with (p/filename).open(encoding="utf-8",newline="") as f:
                     for r in csv.reader(f):
                         if r[0]!="event_id":output.writerow([p.name]+r)
             for rec in events(p):
+                read_count+=1
+                if progress and read_count%256==0:progress(f"Segment {part_index}/{len(session_parts)} · {read_count:,} metadata events read")
                 if rec["kind"]=="history_gap":
                     gaps.writerow([p.name,rec["first_missing"],rec["last_missing"],rec["received_utc"]]);continue
                 kind=rec["kind"];d=rec["data"]
@@ -121,6 +125,7 @@ def export_csv(session):
                         camera_log.writerow(t+[camera.get("revision"),a.get("frame_id"),a.get("sensor_ns"),a.get("ExposureTime"),a.get("AnalogueGain"),a.get("DigitalGain"),a.get("ColourTemperature"),*gains[:2],a.get("FrameDuration")]+[requested.get(k) for k in camera_keys])
                     for k,v in d.get("stages",{}).items():
                         stages.writerow(t+[k]+[v.get(field) for field in ("count","fps","fps_sustained","skipped","failures","last_ms","age_s","mbps","bytes")])
+    if progress:progress("Finalizing CSV files")
     temp.rename(dest)
     return dest
 
@@ -174,7 +179,7 @@ def find_ffmpeg():
         return imageio_ffmpeg.get_ffmpeg_exe()
     except (ImportError,RuntimeError,OSError):return None
 
-def render_session(session,source="full"):
+def render_session(session,source="full",progress=None):
     # Keep original camera time as VFR PTS (ms) using local streaming MJPEG,
     # then transcode only the rendered video to H.264.
     from PIL import Image
@@ -192,7 +197,9 @@ def render_session(session,source="full"):
     height=max(2,round(h*width/w/2)*2)
     matcher=MatchStream(all_events(session,m,"analysis"))
     outputs=[]
-    for part in parts(session,m):
+    session_parts=parts(session,m);drawn=0
+    for part_index,part in enumerate(session_parts,1):
+        if progress:progress(f"Segment {part_index}/{len(session_parts)} · drawing overlays")
         clean=part/video_name
         if not clean.exists():continue
         result=part/f"rendered_{suffix}.mp4"
@@ -216,8 +223,11 @@ def render_session(session,source="full"):
                     data=matcher.exact(seq,ts)
                     if data is not None:draw_overlay(image,data)
                     out=io.BytesIO();image.save(out,"JPEG",quality=90);v.write(out.getvalue(),ts)
+                    drawn+=1
+                    if progress and drawn%30==0:progress(f"Segment {part_index}/{len(session_parts)} · {drawn:,} frames drawn")
         finally:v.close()
         # ffmpeg may take time; never runs during the recording.
+        if progress:progress(f"Segment {part_index}/{len(session_parts)} · encoding H.264 MP4")
         subprocess.run([ffmpeg,"-nostdin","-v","error","-n","-i",str(scratch),"-c:v","libx264","-preset","fast",
                         "-crf","21","-pix_fmt","yuv420p","-fps_mode","passthrough","-movflags","+faststart",str(partial)],check=True)
         partial.rename(result);scratch.unlink();outputs.append(str(result.relative_to(session)))
@@ -233,7 +243,7 @@ def crop_bounds(box,width,height,min_px=64):
     y2=max(0,min(height,math.ceil(box[3]*height)))
     return (x1,y1,x2,y2) if min(x2-x1,y2-y1)>=min_px else None
 
-def export_face_samples(session):
+def export_face_samples(session,progress=None):
     """Opt-in photos from exact clean 4K frames, sampled globally in sensor time.
 
     No recognition, emotion labeling or cross-session matching. One interval
@@ -256,11 +266,15 @@ def export_face_samples(session):
         writer=csv.writer(log)
         writer.writerow(["part","frame_id","sensor_ns","face_index","track_id","detection_score","x1_px","y1_px","x2_px","y2_px",
                          "saved_width","saved_height","file"])
-        for part in parts(session,m):
+        session_parts=parts(session,m);scanned=0
+        for part_index,part in enumerate(session_parts,1):
+            if progress:progress(f"Segment {part_index}/{len(session_parts)} · finding matched face crops")
             clean=part/"clean_4k.mkv"
             if not clean.exists():continue
             with clean.open("rb") as src,(part/"frames.csv").open(encoding="utf-8",newline="") as frames:
                 for row in csv.DictReader(frames):
+                    scanned+=1
+                    if progress and scanned%100==0:progress(f"Segment {part_index}/{len(session_parts)} · {scanned:,} frames checked · {counts['samples']:,} crops saved")
                     ts=int(row["sensor_ns"]);seq=int(row["frame_id"])
                     if next_due is not None and ts<next_due:continue
                     counts["eligible_video_frames"]+=1
@@ -287,6 +301,7 @@ def export_face_samples(session):
                         crop.save(sub/name,"JPEG",quality=90)
                         writer.writerow([part.name,seq,ts,i,f.get("track_id"),f.get("score"),*box,*crop.size,f"{part.name}/{name}"])
                         counts["samples"]+=1
+    if progress:progress(f"Finalizing face dataset · {counts['samples']:,} crops saved")
     if not counts["samples"]:
         counts["empty_reason"]=("no archived source frames" if not counts["eligible_video_frames"] else "no matching analysis" if not counts["matched_frames"] else "no detected face boxes" if not counts["detected_boxes"] else "face boxes below minimum size or invalid")
     with (temp/"summary.json").open("x",encoding="utf-8") as f:json.dump(counts,f,indent=2)
