@@ -32,7 +32,7 @@ button[aria-pressed=true]::before{background:var(--accent)}
 .layers{display:flex;gap:3px;align-items:center;flex-wrap:wrap}
 .tool-end{display:flex;align-items:center;gap:12px}
 .tool-end button{border-color:var(--line);color:var(--text)}
-.viewer{width:min(100%,calc((100dvh - 300px) * 16 / 9));max-width:100%;margin:auto}
+.viewer{width:100%;max-width:1080px;margin:auto}
 .screen{position:relative;background:#030608;border:1px solid var(--line);border-radius:8px;overflow:hidden;aspect-ratio:16/9}
 .screen canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 #overlay{pointer-events:none}
@@ -463,6 +463,7 @@ async function video(){
    if(last&&header.frame_id<last){motion=null;heatFrame=-1}
    lastHeader=header;last=header.frame_id;lastPacketAt=performance.now();connected=true;
    $("empty").hidden=true;health();drawOverlay();renderCards(header);
+   window.dispatchEvent(new CustomEvent("microvision-frame",{detail:header}));
    const a=header.analysis;
    setText("frame",a?("POSE "+(a.poses||[]).length+"  ·  FACE "+(a.faces||[]).length+"  ·  MESH "+(a.mesh_counts?.accepted??0)):"CLEAN PREVIEW");
   }catch(e){connected=false;last=0;motion=null;heatFrame=-1;lastHeader=null;ctx.clearRect(0,0,overlay.width,overlay.height);$("legend").hidden=true;health();setText("frame","RECONNECTING");clearFaceCards("Reconnecting…");await sleep(600)}
