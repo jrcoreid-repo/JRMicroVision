@@ -1,0 +1,149 @@
+# JR-CORE MicroVision Desktop v0.1.0
+
+Native Qt operator console for the Raspberry Pi / Hailo Edge v0.6.x protocol.
+This is the first experimental desktop build, not a finished Windows release.
+No WebView2, Chromium, browser tabs, local web server, or AI model execution
+on the laptop. The existing browser dashboard remains available for debugging.
+
+## Architecture
+
+- Pairing: six-digit PIN over private wired LAN; the returned bearer stays in
+  process memory. Use a trusted direct Ethernet connection (HTTP is not TLS).
+- Video receiver: bounded packet read, exact frame ID and sensor timestamp
+  match, native Qt JPEG decoding, latest-only mailbox.
+- Metadata receiver: system status at 1 Hz, motion grid at 5 Hz when enabled.
+- Compositor: native QPainter on a background-owned QImage; batched line and
+  point primitives. Heatmap is a small color raster scaled onto the image.
+  No cross-frame landmarks; stale/future heatmaps and stale expression samples
+  are suppressed. The GUI only presents the most recent completed composite.
+- Face cards: 3 Hz (approximately), responsive grid, visible-region painting,
+  current source-preview crops, per-track motion chart and expression bars.
+  Temporary tracks and visual-category scores are experimental; do not use
+  them to infer internal emotion, engagement or evaluate students.
+- Recorder: shared Edge recorder protocol, independent disk writer and bounded
+  latest-only native overlay JPEG writer. All dataset files are on the laptop.
+  A user must confirm recording consent; interval photos have separate consent.
+  Default 5-minute segmentation. Stop freezes a server event cutoff, tries
+  to drain buffered events for up to 15 seconds (plus bounded in-flight I/O),
+  then finalizes; warnings are retained in session.json. No unbounded queues.
+- Local metrics: actual presented-frame rate, compositor P95, process CPU
+  normalized by host logical CPU count, and process RAM RSS (psutil).
+  Pi capture/AI, temperature and RAM remain separate.
+
+## Raspberry Pi
+
+Use the already installed Edge v0.6.0 engine with recorder enabled. No new
+camera, Hailo, OLED, or systemd dependency in this release. Stop previous
+engine if necessary, then:
+
+```bash
+cd ~/JRMicroVision-edge/edge
+python3 main.py --ai mesh --mesh-overlap --mesh-workers 2 --cv-threads 1 \
+  --detector-preprocess yuv --expression-experiment --expression-fps 3 \
+  --recording-enabled --record-buffer-mib 128 --archive-fps 10
+```
+
+Pi is still 10.77.0.2 on the direct Ethernet interface; laptop 10.77.0.1.
+Copy the six-digit PIN from the terminal for this development test.
+The Pi's raw archive is an unannotated 4K JPEG-derived stream, sampled at 10
+FPS by default; capture and AI remain targeted at 15 FPS. With recording
+inactive, the 4K encoder should remain idle.
+
+## Windows developer test (one time)
+
+Use PowerShell in the existing repository clone:
+
+```powershell
+cd ~/JRMicroVision-edge
+git fetch origin
+git switch desktop-v0.1.0
+git pull --ff-only
+cd desktop
+py -3 -m venv .venv-desktop
+.\.venv-desktop\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv-desktop\Scripts\python.exe app.py
+```
+
+PySide6 (Qt6) is the intended Windows binding. A PySide2/PyQt5 fallback is
+for local development testing only. Enter the PIN and click Connect.
+Toggle Pose / Face / Mesh / Motion heatmap. Start recording opens a compact
+dialog for destination, segment length, selected outputs and consent.
+Close during recording asks whether to finish first. Disconnecting does
+not shut down the Raspberry Pi. If the Pi restarts, disconnect and pair
+with the new PIN.
+
+## Build the teacher-facing EXE
+
+Run this on a Windows developer machine from desktop/:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_windows.ps1
+```
+
+The default output is dist/JRMicroVision/JRMicroVision.exe. Distribute the
+**whole** JRMicroVision folder (Qt plugins and libraries are included).
+To build a portable single-file EXE instead:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_windows.ps1 -OneFile
+```
+
+This outputs dist/JRMicroVision.exe. The build checks bundled application
+startup, Pillow and FFmpeg availability. FFmpeg is needed only for optional
+post-session MP4 exports. No Git, Python, Pillow, browser or WebView runtime
+is required for the end user of a correctly built and tested package.
+Native Windows packaging, antivirus compatibility, signing, installer,
+dependency license review and low-end target-machine verification remain
+pending. No Windows binary was built in the headless Linux development
+environment. Build dependencies should be pinned after Windows testing.
+
+## Session files
+
+Default save path: ~/JRMicroVision_Records. Five-minute source segments
+contain unannotated clean_4k.mkv, preview_720p.mkv, original timestamp/offset
+indexes and event logs. The native drawn video is in display/part_NNNN/
+display_preview.mkv with its own frame ID/timestamp CSV. It includes the
+actual selected drawing layers, not the surrounding UI/cards. When the
+app is minimized, rendering is slower than capture, or its display writer is
+busy, some drawn frames can be skipped. The display segment clock differs
+from the source segment clock; align using exact sensor_ns and frame IDs.
+Counts and source skips are recorded, not a guaranteed complete 15 FPS
+sequence. CSV output and optional MP4/cropped face photos are exported after
+recording. JPEG media are not uncompressed sensor RAW.
+
+## Validation so far
+
+The local harness had Linux Qt5 (PySide2), not a Windows Qt6 runtime.
+Use tests from the repository root (Linux):
+
+```bash
+PYTHONPATH=edge:desktop QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s desktop/tests -v
+PYTHONPATH=edge:desktop QT_QPA_PLATFORM=offscreen python3 desktop/tests/mock_integration.py
+PYTHONPATH=edge:desktop QT_QPA_PLATFORM=offscreen python3 desktop/bench_render.py --iterations 60
+```
+
+Windows benchmark after installing developer dependencies:
+
+```powershell
+cd desktop
+.\.venv-desktop\Scripts\python.exe bench_render.py --iterations 60
+```
+
+Synthetic 1280x720 compositing, 30 measured iterations after warm-up, one
+local Qt5 run: 1 face 10.78 ms median / 15.72 ms P95; 8 faces 22.05 / 33.44;
+30 faces 45.32 / 62.84. These are artificial landmark points, not actual
+classroom detection and not simultaneous receive/decode/paint/record times.
+Results vary with hardware and load; at 30 faces the 66.7 ms frame budget
+has little headroom. The 30-face bench is not a claim that the current Pi
+configuration performs 30 meshes per frame. Existing mesh budget remains.
+Mock HTTP integration exercised PIN pairing, native JPEG display, motion
+layer, storage, Stop drain, CSV and actual native composite output, with
+synthetic 720p inputs (not physical 4K or Hailo testing).
+
+## Next work
+
+- Benchmark on target Windows laptop with real Pi, compare idle vs recording.
+- Measure 1, 3, 8, and larger consented subject counts; tune if needed.
+- Separate persistent Pi systemd control service (start, stop, restart,
+  safe reboot/poweroff) and autostart; no remote privileged controls yet.
+- Choose installer and verify native Windows release; OLED hardware later.
