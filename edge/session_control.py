@@ -3,6 +3,7 @@ from collections import deque
 import hmac
 import secrets
 import threading
+import subprocess
 import time
 
 class Pairing:
@@ -36,3 +37,29 @@ class Lease:
         self.expires=self.clock()+self.ttl;return True
     def finish(self):
         self.id=None;self.expires=0.;self.gate.clear()
+
+
+# Fixed root-owned service; never run commands or accept arguments from HTTP.
+POWEROFF_COMMAND=("/usr/bin/sudo","-n","/usr/bin/systemctl","start","--no-block","jrcore-poweroff.service")
+
+class Poweroff:
+    """Reserve under cache.cv, execute outside it. A timeout is ambiguous."""
+    def __init__(self,enabled):
+        self.enabled=enabled
+        self.pending=False
+
+    def reserve(self,lease):
+        if not self.enabled:return 503
+        if self.pending or lease.active():return 409
+        self.pending=True
+        return 200
+
+    def queue(self):
+        try:
+            subprocess.run(POWEROFF_COMMAND,check=True,timeout=3,
+                           stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            return "queued"
+        except subprocess.TimeoutExpired:
+            return "unknown"
+        except (OSError,subprocess.CalledProcessError):
+            return "failed"
