@@ -202,7 +202,7 @@ class Window(W.QMainWindow):
         self._split_mode=None;self._split_manual=False;self._resize_pending=False
         self.splitter.splitterMoved.connect(self.splitter_moved)
         # A single status line replaces the separate long session-path row.
-        self.notice=ElideLabel("Enter the PIN displayed by Raspberry Pi.")
+        self.notice=ElideLabel("Enter the 6-digit PIN shown on jrcore-edgeAI.")
         self.open_folder=button("Open session folder");self.open_folder.hide();self.open_folder.clicked.connect(self.show_folder)
         footer=W.QHBoxLayout();footer.setSpacing(6);footer.addWidget(self.notice,1);footer.addWidget(self.open_folder)
         body.addLayout(footer)
@@ -288,7 +288,7 @@ class Window(W.QMainWindow):
         if self.fs_video:self.fs_video.set_frame(None)
         self.face_count.setText("0 detected");self.frame_info.setText("No live frame")
         self.address.show();self.pin.show();self.device_hint.hide();self.connect.setText("Connect");self.connection.setText("DISCONNECTED");self.connection.setStyleSheet("")
-        self.rec.setEnabled(False);self.notice.setText("Disconnected. Enter the device PIN to reconnect.")
+        self.rec.setEnabled(False);self.notice.setText("Disconnected. Enter the jrcore-edgeAI PIN to reconnect.")
         for v in self.metrics.values():v.setText("—")
     def record_start(self):
         if not self.client or self.shutdown_waiting or self.shutdown_job or (self.recorder and self.recorder.thread.is_alive()):return
@@ -301,7 +301,7 @@ class Window(W.QMainWindow):
         busy=bool(self.recorder and self.recorder.thread.is_alive())
         text=("Finish and save the active recording, then shut down jrcore-edgeAI?" if busy else
               "Safely power off jrcore-edgeAI? The camera and live stream will stop.")
-        answer=W.QMessageBox.question(self,"Safe Shutdown",text+"\n\nDisconnecting or closing MicroVision alone does not power off the Pi.",
+        answer=W.QMessageBox.question(self,"Safe Shutdown",text+"\n\nDisconnecting or closing MicroVision alone does not power off jrcore-edgeAI.",
             W.QMessageBox.Yes|W.QMessageBox.No,W.QMessageBox.No)
         if answer!=W.QMessageBox.Yes:return
         self.shutdown_waiting=True
