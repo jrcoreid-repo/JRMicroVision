@@ -105,7 +105,7 @@ class BoundedHTTP(ThreadingHTTPServer):
         finally: self.limit.release()
 
 
-def serve(cfg,stop,preview,archive,results,motion,stats,health):
+def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
     cache=Cache()
     page=Path(__file__).with_name("viewer.html").read_bytes()
     class Handler(BaseHTTPRequestHandler):
@@ -159,6 +159,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health):
     thread.start()
     last=[0]*4; last_status=0.; last_stats={}; previous_cpu=cpu_ticks()
     cpu_history=deque(maxlen=30)
+    expr_latest=None;expr_last=0
     stage_history=deque(maxlen=31)
     try:
         while not stop.is_set():
@@ -176,6 +177,10 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health):
             health.update(elapsed=time.monotonic()-start)
             now=time.monotonic()
             if now-last_status>=1:
+                if expression is not None:
+                    expr=expression.get(expr_last)
+                    if expr is not None:
+                        expr_last=expr[0];expr_latest=json.loads(expr[2])
                 snap={name:s.snapshot() for name,s in stats.items()}
                 dt=now-last_status
                 if last_stats:
@@ -195,7 +200,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health):
                     system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
                     system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.4.2",sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
+                    cache.status=dict(version="edge-v0.4.3",expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
                         stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
                         analysis=cache.analysis_summary)
