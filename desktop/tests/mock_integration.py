@@ -6,6 +6,9 @@ from pathlib import Path
 from qt_compat import QtWidgets,QtCore
 from app import Window
 from recording import Options,Recorder
+from camera_settings import CameraDialog,get_state
+from record_session import EdgeClient
+from urllib.error import HTTPError
 
 def wait(app,predicate,timeout=12):
     until=time.monotonic()+timeout
@@ -32,11 +35,37 @@ def main():
             win.pin.setText(pin);win.toggle_connect()
             wait(app,lambda:win.frame is not None and len(win.presented)>3)
             print("Paired and displayed",len(win.presented),"frames",flush=True)
+            assert win.camera_controls
+            dialog=CameraDialog(win,win.client,win.camera_snapshot);dialog.show()
+            wait(app,lambda:dialog.job is None and bool(dialog.controls))
+            assert dialog.state["mock"] and dialog.controls["auto_exposure"].isChecked()
+            dialog.controls["auto_exposure"].setChecked(False)
+            dialog.controls["exposure_us"].set_value(20000)
+            dialog.controls["gain"].set_value(2)
+            dialog.controls["brightness"].set_value(.3)
+            before=win.frame.decoded.packet.frame_id
+            dialog.submit()
+            wait(app,lambda:dialog.job is None)
+            assert dialog.state["revision"]==1 and dialog.state["settings"]["brightness"]==.3
+            assert dialog.state["settings"]["exposure_us"]==20000
+            wait(app,lambda:win.frame is not None and win.frame.decoded.packet.frame_id>before+4)
+            state=get_state(win.client)
+            bad=dict(state["settings"],exposure_us=9999999)
+            try:win.client.post("/camera/settings",{"settings":bad});raise AssertionError("invalid shutter accepted")
+            except HTTPError as e:assert e.code==400
+            try:EdgeClient(win.client.url,"").get("/camera/settings");raise AssertionError("unauthenticated control access")
+            except HTTPError as e:assert e.code==401
+            dialog.reset_values();dialog.submit();wait(app,lambda:dialog.job is None)
+            assert dialog.state["revision"]==2 and dialog.state["settings"]["auto_exposure"]
+            dialog.close();app.processEvents()
             win.layers["heat"].setChecked(True)
             wait(app,lambda:win.frame is not None and win.frame.heat_applied)
             win.recorder=Recorder(win.client,Options(Path(d),5,False))
             wait(app,lambda:win.recorder.snapshot().get("frames",0)>=15)
             activity=win.traffic.snapshot();assert activity["tx"][0]>0 and activity["rx"][0]>0
+            state=get_state(win.client);assert state["locked"]
+            try:win.client.post("/camera/settings",{"settings":state["settings"]});raise AssertionError("recording camera change accepted")
+            except HTTPError as e:assert e.code==409
             start=win.recorder.snapshot();print("Recording:",start,flush=True)
             win.record_stop()
             wait(app,lambda:not win.recorder.thread.is_alive(),20)
@@ -47,6 +76,8 @@ def main():
             assert not list(path.rglob("*720p*")) and not (path/"display").exists()
             assert not (path/"data/preview_frames.csv").exists()
             assert (path/"data/telemetry.csv").exists()
+            assert len((path/"data/camera_controls.csv").read_text().splitlines())>1
+            assert m["source"]["camera"]["revision"]==2
             print("MOCK PASS",m["counts"],activity,flush=True)
             win.close();app.processEvents()
     finally:
