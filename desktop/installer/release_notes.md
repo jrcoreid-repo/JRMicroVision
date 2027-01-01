@@ -1,7 +1,8 @@
-## JR-CORE MicroVision Desktop 0.1.9 — Windows beta
+## JR-CORE MicroVision Desktop 0.1.10 — Windows beta
 
 Thank you for supporting JR-CORE Laboratory.
 
+- Hotfix: FFmpeg post-recording encoding runs without opening a Windows console; encoder failures remain visible in the export status.
 - Native 64-bit Windows desktop application, including the JR-CORE icon and link-waiting artwork.
 - Direct Ethernet link to jrcore-edgeAI, live overlays, camera adjustment and safe device shutdown.
 - Local recording and research data export; bundled Python, Qt, Pillow and FFmpeg.
