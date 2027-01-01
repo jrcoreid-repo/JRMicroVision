@@ -11,13 +11,13 @@ import time
 EDGE=Path(__file__).resolve().parents[1]/"edge"
 if EDGE.is_dir():sys.path.insert(0,str(EDGE))
 from qt_compat import QtCore as C, QtGui as G, QtWidgets as W, Qt, BINDING, run_app, run_dialog
-from network import PairAttempt, Receiver, ShutdownAttempt
+from network import PairAttempt, Receiver, ShutdownAttempt, TrafficActivity, TrafficPulse
 from render import RenderWorker, Layers
 from recording import Recorder, Options, ACTIVE, find_ffmpeg
 from widgets import VideoWidget, FacesWidget, fmt
 import brand
 
-VERSION="0.1.2"
+VERSION="0.1.3"
 
 STYLE="""
 QWidget { font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 13px; color: #182a30; }
@@ -101,19 +101,26 @@ class RecordingDialog(W.QDialog):
         self.split=W.QComboBox()
         for name,n in (("1 minute",60),("5 minutes",300),("10 minutes",600),("15 minutes",900)):self.split.addItem(name,n)
         self.split.setCurrentIndex(1);form.addRow("Segment every",self.split)
-        self.display=W.QCheckBox("Save actual drawn preview (best effort)");self.display.setChecked(True)
-        self.render=W.QCheckBox("Export additional MP4 after recording")
+        self.render=W.QCheckBox("Export 1080p annotated MP4 after Stop")
         try:import PIL;has_pillow=True
         except ImportError:has_pillow=False
         self.render.setEnabled(has_pillow and bool(find_ffmpeg()))
+        self.render.setChecked(self.render.isEnabled())
+        self.face_consent=W.QCheckBox("Save face crop dataset (separate consent confirmed)")
+        self.face_consent.setEnabled(has_pillow)
         self.photos=W.QComboBox()
-        for name,n in (("Off",0),("5 sec",5),("10 sec",10),("30 sec",30),("60 sec",60)):self.photos.addItem(name,n)
-        self.photos.setEnabled(has_pillow);form.addRow("Face photos",self.photos)
-        layout.addLayout(form);layout.addWidget(self.display);layout.addWidget(self.render)
+        for name,n in (("5 sec",5),("10 sec",10),("30 sec",30),("60 sec",60)):self.photos.addItem(name,n)
+        self.photos.setEnabled(False);self.face_consent.toggled.connect(self.photos.setEnabled)
+        self.face_consent.setToolTip("Enable only if participants separately consent to identifiable face photos.")
+        layout.addLayout(form)
+        archive_note=label("Always saved: clean 4K source and time-series data. No 720p video archives.","muted")
+        archive_note.setWordWrap(True);layout.addWidget(archive_note)
+        layout.addWidget(self.render)
+        render_note=label("Annotated MP4 is generated from the source recording and matching AI data; may take time.","muted");render_note.setWordWrap(True);layout.addWidget(render_note)
         self.consent=W.QCheckBox("Participants consented to research recording")
-        self.face_consent=W.QCheckBox("Separate consent for interval face photos")
-        self.face_consent.setEnabled(False);self.photos.currentIndexChanged.connect(lambda _:self.face_consent.setEnabled(bool(self.photos.currentData())))
         layout.addWidget(self.consent);layout.addWidget(self.face_consent)
+        crop_row=W.QHBoxLayout();crop_row.addWidget(label("Face crop interval"));crop_row.addWidget(self.photos);crop_row.addStretch();layout.addLayout(crop_row)
+        crop_note=label("Crops are exported after Stop from matched original frames. Files are identifiable research data.","muted");crop_note.setWordWrap(True);layout.addWidget(crop_note)
         note=label("Files stay on this laptop. Model scores are experimental visual categories, not measurements of internal emotion or student performance.","muted");note.setWordWrap(True);layout.addWidget(note)
         controls=W.QDialogButtonBox(W.QDialogButtonBox.Ok|W.QDialogButtonBox.Cancel);controls.button(W.QDialogButtonBox.Ok).setText("Start recording")
         controls.accepted.connect(self.validate);controls.rejected.connect(self.reject);layout.addWidget(controls)
@@ -121,11 +128,11 @@ class RecordingDialog(W.QDialog):
         path=W.QFileDialog.getExistingDirectory(self,"Recording destination",self.path.text())
         if path:self.path.setText(path)
     def validate(self):
-        if not self.path.text().strip() or not self.consent.isChecked() or (self.photos.currentData() and not self.face_consent.isChecked()):
+        if not self.path.text().strip() or not self.consent.isChecked():
             W.QMessageBox.warning(self,"Recording","Choose a destination and confirm required participant consent.");return
         self.accept()
     def options(self):
-        return Options(Path(self.path.text()).expanduser().resolve(),self.split.currentData(),self.display.isChecked(),self.render.isChecked(),self.photos.currentData())
+        return Options(Path(self.path.text()).expanduser().resolve(),self.split.currentData(),self.render.isChecked(),self.photos.currentData() if self.face_consent.isChecked() else 0)
 
 class Window(W.QMainWindow):
     def __init__(self,url,root):
@@ -134,6 +141,7 @@ class Window(W.QMainWindow):
         self.last_render_seq=-1;self.last_painted=None;self.frame=None;self.status={};self.cards_at=0.
         self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None
         self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None
+        self.traffic=None;self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")};self.traffic_lamps={};self.traffic_on={}
         self.presented=deque(maxlen=120);self.render_times=deque(maxlen=120);self.closing=False
         self.cpu_clock=(time.monotonic(),time.process_time())
         try:
@@ -151,6 +159,10 @@ class Window(W.QMainWindow):
         self.connection_group=W.QWidget();bar=W.QHBoxLayout(self.connection_group)
         bar.setContentsMargins(0,0,0,0);bar.setSpacing(6)
         self.connection=label("DISCONNECTED");bar.addWidget(self.connection)
+        for direction in ("tx","rx"):
+            lamp=W.QLabel("● "+direction.upper());lamp.setToolTip(("HTTP request transmitted" if direction=="tx" else "HTTP response received")+" · application traffic only")
+            lamp.setStyleSheet("color:#a4afaf;font-size:10px;font-weight:700;")
+            bar.addWidget(lamp);self.traffic_lamps[direction]=lamp;self.traffic_on[direction]=False
         self.address=W.QLineEdit(url);self.address.setPlaceholderText("jrcore-edgeAI address");self.address.setFixedWidth(205)
         self.pin=W.QLineEdit();self.pin.setEchoMode(W.QLineEdit.Password);self.pin.setMaxLength(6)
         self.pin.setPlaceholderText("6-digit PIN");self.pin.setFixedWidth(104);self.pin.setValidator(G.QRegularExpressionValidator(C.QRegularExpression("[0-9]{6}"),self.pin))
@@ -273,7 +285,8 @@ class Window(W.QMainWindow):
         if self.pair_job:return
         pin=self.pin.text()
         if len(pin)!=6 or not pin.isascii() or not pin.isdigit():self.notice.setText("Enter a six-digit numeric PIN.");return
-        self.pair_job=PairAttempt(self.address.text().strip(),pin);self.connect.setEnabled(False)
+        self.traffic=TrafficActivity();self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")}
+        self.pair_job=PairAttempt(self.address.text().strip(),pin,self.traffic.mark);self.connect.setEnabled(False)
         self.pin.clear();self.notice.setText("Connecting to jrcore-edgeAI…")
     def connected(self,client,safe_shutdown=False):
         self.safe_shutdown=safe_shutdown
@@ -283,7 +296,7 @@ class Window(W.QMainWindow):
     def disconnect(self):
         if self.renderer:self.renderer.close()
         if self.receiver:self.receiver.close()
-        self.safe_shutdown=False;self.power.setEnabled(False)
+        self.safe_shutdown=False;self.power.setEnabled(False);self.traffic=None;self.update_traffic(time.monotonic())
         self.client=None;self.receiver=None;self.renderer=None;self.frame=None;self.status={};self.video.set_frame(None);self.faces.update_data(None,{})
         if self.fs_video:self.fs_video.set_frame(None)
         self.face_count.setText("0 detected");self.frame_info.setText("No live frame")
@@ -340,15 +353,23 @@ class Window(W.QMainWindow):
         pkt=frame.decoded.packet;key=(pkt.frame_id,pkt.sensor_ns)
         if key!=self.last_painted:
             self.last_painted=key;self.presented.append(time.monotonic());self.render_times.append(frame.render_ms)
-        if self.recorder:self.recorder.offer(frame)
+    def update_traffic(self,now):
+        events=self.traffic.snapshot() if self.traffic else {}
+        for k,pulse in self.traffic_pulses.items():
+            on=pulse.update(events[k],now) if k in events else False
+            if on!=self.traffic_on[k]:
+                color=("#db9b25" if k=="tx" else "#159a72") if on else "#a4afaf"
+                self.traffic_lamps[k].setStyleSheet(f"color:{color};font-size:10px;font-weight:700;")
+                self.traffic_on[k]=on
     def tick(self):
         now=time.monotonic()
+        self.update_traffic(now)
         if self.pair_job:
             _,result=self.pair_job.result.get()
             if result:
                 self.pair_job=None;self.connect.setEnabled(True)
                 if result.client:self.connected(result.client,result.safe_shutdown)
-                else:self.notice.setText(result.error)
+                else:self.notice.setText(result.error);self.traffic=None
         live=False
         if self.receiver and self.renderer:
             _,h=self.receiver.health.get();_,s=self.receiver.status.get()
@@ -396,12 +417,13 @@ class Window(W.QMainWindow):
             state=self.recorder.snapshot();mode=state.get("state")
             self.open_folder.setVisible(bool(state.get("folder") and mode in ("complete","error")))
             self.stop_rec.setEnabled(mode in ("starting","recording","reconnecting") and not self.closing and not pending)
-            self.session_label.setText(f"{mode.upper()} · {state.get('frames',0)} 4K / {state.get('display_frames',0)} drawn · {state.get('history_missing',0)} gaps")
+            photos=state.get("face_samples")
+            self.session_label.setText(f"{mode.upper()} · {state.get('frames',0)} source frames · {state.get('history_missing',0)} gaps"+(f" · {photos} crops" if photos is not None else ""))
             notice_key=(mode,state.get("message"),state.get("folder"))
             if notice_key!=self._session_notice_key:
                 self._session_notice_key=notice_key
                 if mode in ("complete","error"):
-                    self.notice.setText((state.get("message") or mode)+("  ·  "+state["folder"] if state.get("folder") else ""))
+                    self.notice.setText((state.get("message") or mode)+(f" · {photos} face crops"+(f" ({state['face_sample_note']})" if state.get("face_sample_note") else "") if photos is not None else "")+("  ·  "+state["folder"] if state.get("folder") else ""))
                 elif mode in ("exporting","sampling","rendering","stopping"):
                     self.notice.setText(mode.capitalize()+" session…")
         self.poll_shutdown(busy)

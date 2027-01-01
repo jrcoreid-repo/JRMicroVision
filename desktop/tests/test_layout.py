@@ -3,7 +3,7 @@ import time
 import unittest
 from pathlib import Path
 from qt_compat import Qt,QtWidgets
-from app import Window
+from app import Window,RecordingDialog
 import brand
 
 class LayoutTests(unittest.TestCase):
@@ -35,3 +35,17 @@ class LayoutTests(unittest.TestCase):
         w.toggle_fullscreen();self.settle()
         self.assertEqual(w.fs_video.size(),w.fs_dialog.size())
         w.fs_dialog.close();self.settle();w.close()
+
+    def test_record_options_face_consent_and_interval(self):
+        dialog=RecordingDialog(None,Path.home())
+        self.assertFalse(dialog.face_consent.isChecked())
+        self.assertEqual(dialog.options().face_interval,0)
+        if dialog.face_consent.isEnabled():
+            dialog.face_consent.setChecked(True)
+            self.assertTrue(dialog.photos.isEnabled())
+            self.assertEqual(dialog.options().face_interval,5)
+            dialog.photos.setCurrentIndex(1)
+            self.assertEqual(dialog.options().face_interval,10)
+            dialog.face_consent.setChecked(False)
+            self.assertEqual(dialog.options().face_interval,0)
+        dialog.close()

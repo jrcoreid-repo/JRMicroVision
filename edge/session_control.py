@@ -24,19 +24,19 @@ class Pairing:
 class Lease:
     """Server-local lease, managed under the cache condition lock."""
     def __init__(self,gate,clock=time.monotonic,ttl=20):
-        self.gate=gate;self.clock=clock;self.ttl=ttl;self.id=None;self.expires=0.
+        self.gate=gate;self.clock=clock;self.ttl=ttl;self.id=None;self.expires=0.;self.archive_preview=True
     def active(self):
         if self.id is not None and self.clock()>=self.expires:self.finish()
         return self.id is not None
-    def begin(self):
+    def begin(self,archive_preview=True):
         if self.active():return None
-        self.id=secrets.token_urlsafe(18);self.expires=self.clock()+self.ttl
+        self.id=secrets.token_urlsafe(18);self.expires=self.clock()+self.ttl;self.archive_preview=archive_preview
         self.gate.set();return self.id
     def renew(self,id_):
         if not self.active() or not isinstance(id_,str) or not hmac.compare_digest(id_,self.id):return False
         self.expires=self.clock()+self.ttl;return True
     def finish(self):
-        self.id=None;self.expires=0.;self.gate.clear()
+        self.id=None;self.expires=0.;self.archive_preview=True;self.gate.clear()
 
 
 # Fixed root-owned service; never run commands or accept arguments from HTTP.

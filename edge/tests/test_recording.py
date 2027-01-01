@@ -159,3 +159,32 @@ class PreviewAndPhotoTests(unittest.TestCase):
                     result=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_name,width,height","-of","json",str(path/name)]))
                     self.assertEqual(result["streams"][0]["codec_name"],"h264")
                     self.assertEqual(result["streams"][0]["width"],160)
+
+    def test_source_only_legacy_preview_discard_and_crop(self):
+        try:from PIL import Image
+        except ImportError:self.skipTest("Pillow optional")
+        from export_session import export_face_samples
+        b=io.BytesIO();Image.new("RGB",(320,180),"blue").save(b,"JPEG");jpeg=b.getvalue()
+        stop=threading.Event()
+        class Client(FakeClient):
+            def info(self):
+                return dict(super().info(),resolution=[320,180],preview_resolution=[160,90])
+        rows=[item(6,"video",11,100,100,jpeg),item(7,"preview",11,100,101,jpeg),
+              item(8,"analysis",11,100,102,dict(frame_id=11,sensor_ns=100,poses=[],faces=[dict(track_id=7,score=.9,box=[.1,.1,.8,.9])]))]
+        with tempfile.TemporaryDirectory() as d:
+            path=record(Client(stop,rows),Path(d),5,stop,lambda _:None,0,dict(archive_preview=False,face_sample_seconds=5,face_sample_consent=True))
+            m=json.loads((path/"session.json").read_text())
+            self.assertEqual(m["preview_discarded"],1)
+            self.assertEqual(m["history_missing"],0)
+            self.assertEqual(m["last_event_cursor"],8)
+            self.assertFalse(list(path.rglob("*720p*")))
+            self.assertFalse((export_csv(path)/"preview_frames.csv").exists())
+            result=export_face_samples(path)
+            self.assertEqual(result["samples"],1)
+            self.assertEqual(result["matched_frames"],1)
+            self.assertTrue(list((path/"face_samples").rglob("*.jpg")))
+            from export_session import render_session
+            if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+                rendered=render_session(path,"full");self.assertEqual(len(rendered),1)
+                self.assertTrue(rendered[0].endswith("rendered_1080p.mp4"))
+                self.assertFalse(list(path.rglob("*720p*")))

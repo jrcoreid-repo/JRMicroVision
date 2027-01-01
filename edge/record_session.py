@@ -10,7 +10,6 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from record_protocol import MAX_PACKET, read_packet
@@ -167,22 +166,35 @@ class Segment:
                     video_payload_bytes=self.video_bytes,preview_payload_bytes=self.preview_bytes)
 
 class EdgeClient:
-    def __init__(self,url,token):
-        self.url=url.rstrip("/");self.token=token;self.lease=None;self.conn=None
+    def __init__(self,url,token,activity=None):
+        self.url=url.rstrip("/");self.token=token;self.lease=None;self.conn=None;self.activity=activity
         self.uri=urlsplit(self.url)
         if self.uri.scheme!="http" or not self.uri.hostname or self.uri.path or self.uri.username:
             raise ValueError("Expected private LAN HTTP URL")
 
+    def exchange(self,conn,method,path,limit,body=None):
+        headers={"Authorization":"Bearer "+self.token}
+        if body is not None:headers["Content-Type"]="application/json"
+        conn.request(method,path,body=body,headers=headers)
+        if self.activity:self.activity("tx")
+        with conn.getresponse() as r:
+            if self.activity:self.activity("rx")
+            data=r.read(limit+1)
+            if len(data)>limit:raise ValueError("oversized recorder response")
+            if r.status==204:return None
+            if r.status!=200:raise HTTPError(self.url,r.status,r.reason,r.headers,io.BytesIO(data))
+            return data
+
     def post(self,path,obj):
-        req=Request(self.url+path,data=json.dumps(obj).encode(),method="POST",
-                    headers={"Content-Type":"application/json","Authorization":"Bearer "+self.token})
-        with urlopen(req,timeout=4) as r:return json.loads(r.read(65536))
+        conn=http.client.HTTPConnection(self.uri.hostname,self.uri.port,timeout=4)
+        try:return json.loads(self.exchange(conn,"POST",path,65536,json.dumps(obj).encode()))
+        finally:conn.close()
 
     def pair(self,pin):
         self.token=self.post("/pair",{"pin":pin})["token"]
 
-    def begin(self):
-        info=self.post("/record/start",{})
+    def begin(self,archive_preview=True):
+        info=self.post("/record/start",{"archive_preview":archive_preview})
         self.lease=info.pop("lease")
         return info
 
@@ -190,16 +202,13 @@ class EdgeClient:
         if self.conn:self.conn.close();self.conn=None
         if self.lease:
             try:self.post("/record/stop",{"lease":self.lease})
-            except OSError:pass
+            except (OSError,http.client.HTTPException,ValueError):pass
             finally:self.lease=None
 
     def get(self,path,limit=MAX_PACKET):
-        request=Request(self.url+path,headers={"Authorization":"Bearer "+self.token})
-        with urlopen(request,timeout=4) as r:
-            if r.status==204:return None
-            data=r.read(limit+1)
-            if len(data)>limit:raise ValueError("oversized recorder response")
-            return data
+        conn=http.client.HTTPConnection(self.uri.hostname,self.uri.port,timeout=4)
+        try:return self.exchange(conn,"GET",path,limit)
+        finally:conn.close()
 
     def info(self):
         return json.loads(self.get("/record/info",64*1024))
@@ -207,14 +216,8 @@ class EdgeClient:
     def next(self,cursor,run_id):
         if self.conn is None:self.conn=http.client.HTTPConnection(self.uri.hostname,self.uri.port,timeout=4)
         try:
-            self.conn.request("GET","/record/next?"+urlencode(dict(after=cursor,run=run_id,lease=self.lease)),
-                              headers={"Authorization":"Bearer "+self.token})
-            r=self.conn.getresponse()
-            data=r.read(MAX_PACKET+1)
-            if len(data)>MAX_PACKET:raise ValueError("oversized recorder response")
-            if r.status==204:return None
-            if r.status!=200:raise HTTPError(self.url,r.status,r.reason,r.headers,io.BytesIO(data))
-            return read_packet(data)
+            data=self.exchange(self.conn,"GET","/record/next?"+urlencode(dict(after=cursor,run=run_id,lease=self.lease)),MAX_PACKET)
+            return read_packet(data) if data is not None else None
         except Exception:
             self.conn.close();self.conn=None;raise
 
@@ -227,7 +230,7 @@ def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3,ou
     if shutil.disk_usage(root).free<min_free_bytes:
         raise OSError("Insufficient free disk space")
     try:
-        info=client.begin() if hasattr(client,"begin") else client.info()
+        info=(client.begin(archive_preview=(outputs or {}).get("archive_preview",True)) if isinstance(client,EdgeClient) else client.begin() if hasattr(client,"begin") else client.info())
         return _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,info)
     finally:
         if hasattr(client,"finish"):client.finish()
@@ -241,7 +244,7 @@ def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,inf
     manifest=dict(schema=2,session_id=session_id,state="recording",started_utc=utc(),
                   segment_seconds=segment_seconds,source=info,parts=[],history_missing=0,
                   source_id_gaps={},counts={},video_payload_bytes=0,preview_payload_bytes=0,
-                  prestart_discarded=0,outputs=outputs)
+                  prestart_discarded=0,preview_discarded=0,outputs=outputs)
     cursor=info["latest"];last_source=dict(info["sources"])
     frame_floor=max(info.get("preview_frame",0),*(info["sources"].get(k,0) for k in ("video","preview","analysis","motion")))
     manifest["start_frame_floor"]=frame_floor
@@ -313,6 +316,10 @@ def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,inf
             last_source[kind]=seq;cursor=hdr["event_id"]
             if kind in ("video","preview","analysis","motion") and seq<=frame_floor:
                 manifest["prestart_discarded"]+=1
+                continue
+            if kind=="preview" and outputs.get("archive_preview") is False:
+                # Compatibility with older engines: consume the cursor without writing JPEGs.
+                manifest["preview_discarded"]+=1
                 continue
             seg.event(hdr,payload,gap,frame_floor)
             manifest["source_id_gaps"][kind]=manifest["source_id_gaps"].get(kind,0)+gap

@@ -8,6 +8,27 @@ from qt_compat import QtGui
 from protocol import Latest, MAX_PREVIEW, parse_packet
 from record_session import EdgeClient
 
+class TrafficActivity:
+    """Shared per-connection HTTP send/receive event counters, not OS NIC packets."""
+    def __init__(self):
+        self.lock=threading.Lock();self.events={"tx":(0,0.),"rx":(0,0.)}
+    def mark(self,direction):
+        with self.lock:
+            count,_=self.events[direction]
+            self.events[direction]=(count+1,time.monotonic())
+    def snapshot(self):
+        with self.lock:return dict(self.events)
+
+class TrafficPulse:
+    """Rate-limit visible flashes; every flash consumes actual fresh activity."""
+    def __init__(self):self.count=0;self.until=0.;self.ready=0.
+    def update(self,event,now):
+        count,at=event
+        if count<self.count:self.__init__()
+        if count!=self.count and now>=self.ready and 0<=now-at<=.25:
+            self.count=count;self.until=now+.10;self.ready=now+.20
+        return now<self.until
+
 @dataclass(frozen=True)
 class Decoded:
     packet: object
@@ -20,13 +41,13 @@ class ConnectionResult:
     safe_shutdown: bool = False
 
 class PairAttempt:
-    def __init__(self,url,pin):
+    def __init__(self,url,pin,activity=None):
         self.result=Latest()
-        self.thread=threading.Thread(target=self.run,args=(url,pin),daemon=True,name="pairing")
+        self.thread=threading.Thread(target=self.run,args=(url,pin,activity),daemon=True,name="pairing")
         self.thread.start()
-    def run(self,url,pin):
+    def run(self,url,pin,activity):
         try:
-            client=EdgeClient(url,"")
+            client=EdgeClient(url,"",activity)
             client.pair(pin)
             info=client.info()
             if not info.get("version","").startswith("edge-v0.6."):
@@ -56,7 +77,7 @@ class ShutdownAttempt:
         self.thread.start()
     def run(self,client):
         try:
-            reply=EdgeClient(client.url,client.token).post("/control/shutdown",{"confirm":"poweroff"})
+            reply=EdgeClient(client.url,client.token,getattr(client,"activity",None)).post("/control/shutdown",{"confirm":"poweroff"})
             if reply.get("state")!="queued":
                 self.result.put(ShutdownResult(False,"Poweroff response unknown. Check jrcore-edgeAI before restarting.",True))
                 return
@@ -72,7 +93,7 @@ class ShutdownAttempt:
 class Receiver:
     def __init__(self,client):
         # Keep recorder lease/cursor in its own client.
-        self.client=EdgeClient(client.url,client.token)
+        self.client=EdgeClient(client.url,client.token,getattr(client,"activity",None))
         self.latest=Latest();self.status=Latest();self.motion=Latest();self.health=Latest()
         self.stop=threading.Event();self.heat=threading.Event()
         self.threads=[threading.Thread(target=self.video,daemon=True,name="video-rx"),

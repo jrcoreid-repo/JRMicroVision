@@ -61,7 +61,7 @@ def export_csv(session):
                                   else path.open("x",encoding="utf-8",newline=""))
             w=csv.writer(f);w.writerow(fields);return w
         frames=writer("frames.csv",["part"]+FRAME_FIELDS)
-        preview_frames=writer("preview_frames.csv",["part"]+FRAME_FIELDS)
+        preview_frames=writer("preview_frames.csv",["part"]+FRAME_FIELDS) if m.get("outputs",{}).get("archive_preview") is not False else None
         pose=writer("poses.csv",BASE+["pose_index","score"]+BOX+columns(17))
         face=writer("faces.csv",BASE+["face_index","track_id","score","mesh_status","source_face_min_px"]+BOX+columns(5))
         mesh=writer("facial_landmarks.csv.gz",BASE+["face_index","track_id"]+columns(468,"z"),True)
@@ -77,7 +77,7 @@ def export_csv(session):
         high=0
         for p in parts(session,m):
             for filename,output in (("frames.csv",frames),("preview_frames.csv",preview_frames)):
-                if not (p/filename).exists():continue
+                if output is None or not (p/filename).exists():continue
                 with (p/filename).open(encoding="utf-8",newline="") as f:
                     for r in csv.reader(f):
                         if r[0]!="event_id":output.writerow([p.name]+r)
@@ -245,7 +245,7 @@ def export_face_samples(session):
         with (dest/"summary.json").open(encoding="utf-8") as f:return json.load(f)
     temp.mkdir()
     matcher=MatchStream(all_events(session,m,"analysis"))
-    next_due=None;counts=dict(samples=0,ticks=0,interval_seconds=interval,min_source_px=64,max_saved_edge_px=512)
+    next_due=None;counts=dict(samples=0,ticks=0,eligible_video_frames=0,matched_frames=0,unmatched_frames=0,detected_boxes=0,small_or_invalid_boxes=0,interval_seconds=interval,min_source_px=64,max_saved_edge_px=512)
     with (temp/"index.csv").open("x",encoding="utf-8",newline="") as log:
         writer=csv.writer(log)
         writer.writerow(["part","frame_id","sensor_ns","face_index","track_id","detection_score","x1_px","y1_px","x2_px","y2_px",
@@ -257,10 +257,15 @@ def export_face_samples(session):
                 for row in csv.DictReader(frames):
                     ts=int(row["sensor_ns"]);seq=int(row["frame_id"])
                     if next_due is not None and ts<next_due:continue
+                    counts["eligible_video_frames"]+=1
                     data=matcher.exact(seq,ts)
-                    if data is None:continue
+                    if data is None:
+                        counts["unmatched_frames"]+=1;continue
+                    counts["matched_frames"]+=1
                     w,h=m["source"]["resolution"]
                     candidates=[(i,f,crop_bounds(f.get("box"),w,h)) for i,f in enumerate(data.get("faces",[]))]
+                    counts["detected_boxes"]+=len(candidates)
+                    counts["small_or_invalid_boxes"]+=sum(box is None for _,_,box in candidates)
                     candidates=[(i,f,box) for i,f,box in candidates if box is not None]
                     if not candidates:continue
                     if shutil.disk_usage(session).free<512*1024**2:raise OSError("Disk reserve reached during face photo export")
@@ -276,6 +281,8 @@ def export_face_samples(session):
                         crop.save(sub/name,"JPEG",quality=90)
                         writer.writerow([part.name,seq,ts,i,f.get("track_id"),f.get("score"),*box,*crop.size,f"{part.name}/{name}"])
                         counts["samples"]+=1
+    if not counts["samples"]:
+        counts["empty_reason"]=("no archived source frames" if not counts["eligible_video_frames"] else "no matching analysis" if not counts["matched_frames"] else "no detected face boxes" if not counts["detected_boxes"] else "face boxes below minimum size or invalid")
     with (temp/"summary.json").open("x",encoding="utf-8") as f:json.dump(counts,f,indent=2)
     temp.rename(dest)
     return counts

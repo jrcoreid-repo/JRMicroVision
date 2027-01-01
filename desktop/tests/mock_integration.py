@@ -34,18 +34,20 @@ def main():
             print("Paired and displayed",len(win.presented),"frames",flush=True)
             win.layers["heat"].setChecked(True)
             wait(app,lambda:win.frame is not None and win.frame.heat_applied)
-            win.recorder=Recorder(win.client,Options(Path(d),5,True))
-            wait(app,lambda:win.recorder.snapshot().get("display_frames",0)>=15 and win.recorder.snapshot().get("frames",0)>=10)
+            win.recorder=Recorder(win.client,Options(Path(d),5,False))
+            wait(app,lambda:win.recorder.snapshot().get("frames",0)>=15)
+            activity=win.traffic.snapshot();assert activity["tx"][0]>0 and activity["rx"][0]>0
             start=win.recorder.snapshot();print("Recording:",start,flush=True)
             win.record_stop()
             wait(app,lambda:not win.recorder.thread.is_alive(),20)
             state=win.recorder.snapshot();assert state["state"]=="complete",state
             path=Path(state["folder"]);m=json.loads((path/"session.json").read_text())
-            assert m["counts"]["video"]>0 and m["counts"]["preview"]>0 and m["history_missing"]==0
-            assert m["display_archive"]["frames"]>=15 and m["display_archive"]["kind"]=="native_qt_composite_jpeg"
-            assert list(path.glob("display/*/display_preview.mkv"))
+            assert m["counts"]["video"]>0 and m["counts"].get("preview",0)==0 and m["history_missing"]==0
+            assert m["source"]["archive_preview"] is False and m["preview_discarded"]==0
+            assert not list(path.rglob("*720p*")) and not (path/"display").exists()
+            assert not (path/"data/preview_frames.csv").exists()
             assert (path/"data/telemetry.csv").exists()
-            print("MOCK PASS",m["counts"],m["display_archive"],flush=True)
+            print("MOCK PASS",m["counts"],activity,flush=True)
             win.close();app.processEvents()
     finally:
         if win:
