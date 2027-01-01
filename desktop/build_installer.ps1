@@ -17,7 +17,7 @@ if (-not (Test-Path $compiler)) { throw "Inno Setup 6 compiler not found" }
 
 & $compiler "installer\microvision.iss"
 if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed" }
-$setup = Join-Path $PSScriptRoot "installer-dist\JR-CORE-MicroVision-0.1.9-beta-Windows-x64-Setup.exe"
+$setup = Join-Path $PSScriptRoot "installer-dist\JR-CORE-MicroVision-0.1.10-beta-Windows-x64-Setup.exe"
 if (-not (Test-Path $setup)) { throw "Installer output missing" }
 
 # Install into an isolated temporary directory. No device, PIN or network needed.
