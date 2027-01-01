@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Local-only laptop dashboard and recorder; run with Python 3.10+."""
+import argparse
+import getpass
+import importlib.util
+import json
+import os
+import shutil
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+from urllib.error import HTTPError
+from record_session import EdgeClient, record
+from export_session import export_csv, render_session, read_manifest
+
+HERE=Path(__file__).resolve().parent
+
+class Manager:
+    def __init__(self,client,root,min_free):
+        self.client=client;self.root=root;self.min_free=min_free
+        self.lock=threading.Lock();self.thread=None;self.stop=None
+        self.render_available=bool(importlib.util.find_spec("PIL") and shutil.which("ffmpeg"))
+        self.state=dict(state="idle",render_available=self.render_available,root=str(root))
+
+    def snapshot(self):
+        with self.lock:return dict(self.state)
+
+    def update(self,values):
+        with self.lock:
+            for k,v in values.items():
+                if v is not None and not (k=="state" and self.stop and self.stop.is_set() and v in ("recording","reconnecting")):
+                    self.state[k]=v
+            if values.get("state")=="recording":self.state.pop("message",None)
+
+    def start(self,seconds,render,consent):
+        if consent is not True:raise ValueError("Confirm participant consent before starting")
+        if type(seconds) is not int or not 5<=seconds<=1800:raise ValueError("Segment length must be 5–1800 seconds")
+        if type(render) is not bool or (render and not self.render_available):
+            raise ValueError("MP4 rendering needs Pillow and FFmpeg on PATH")
+        with self.lock:
+            if self.thread and self.thread.is_alive():raise ValueError("Previous session still active")
+            self.stop=threading.Event()
+            self.state=dict(state="starting",frames=0,parts=0,bytes=0,elapsed_s=0,history_missing=0,
+                            video_id_gaps=0,render_available=self.render_available,root=str(self.root))
+            self.thread=threading.Thread(target=self.run,args=(seconds,render),name="session-recorder")
+            self.thread.start()
+
+    def run(self,seconds,render):
+        folder=None
+        try:
+            folder=record(self.client,self.root,seconds,self.stop,self.update,self.min_free)
+            if read_manifest(folder).get("stop_reason")=="disk_reserve":
+                self.update(dict(state="complete",folder=str(folder),
+                                 message="Disk reserve reached. Recording saved; free space before running export_session.py."))
+                return
+            self.update(dict(state="exporting",folder=str(folder)))
+            export_csv(folder)
+            if render:
+                self.update(dict(state="rendering"))
+                outputs=render_session(folder)
+            else:outputs=[]
+            self.update(dict(state="complete",rendered_segments=len(outputs)))
+        except Exception as exc:
+            self.update(dict(state="error",message=str(exc)[:400]))
+
+    def request_stop(self):
+        with self.lock:
+            if self.state["state"] in ("starting","recording","reconnecting","stopping"):
+                self.stop.set();self.state["state"]="stopping"
+
+class LocalServer(ThreadingHTTPServer):
+    daemon_threads=True
+    allow_reuse_address=True
+    def __init__(self,port,manager):
+        self.limit=threading.BoundedSemaphore(12)
+        self.manager=manager
+        self.page=(HERE/"viewer.html").read_text(encoding="utf-8").replace(
+            "<main>","<main>\n"+(HERE/"recorder_panel.html").read_text(encoding="utf-8"),1).encode()
+        super().__init__(("127.0.0.1",port),Handler)
+        self.origin=f"http://127.0.0.1:{self.server_port}"
+    def process_request(self,request,address):
+        if not self.limit.acquire(blocking=False):
+            self.shutdown_request(request);return
+        try:super().process_request(request,address)
+        except BaseException:self.limit.release();raise
+    def process_request_thread(self,request,address):
+        try:super().process_request_thread(request,address)
+        finally:self.limit.release()
+
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup();self.connection.settimeout(6)
+    def log_message(self,*args):pass
+    def reply(self,code,body=b"",kind="application/json"):
+        self.send_response(code);self.send_header("Content-Type",kind)
+        self.send_header("Cache-Control","no-store");self.send_header("Content-Length",str(len(body)))
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.end_headers()
+        if body:self.wfile.write(body)
+    def obj(self,code,data):
+        return self.reply(code,json.dumps(data,ensure_ascii=False).encode())
+    def allowed_host(self):
+        return self.headers.get("Host")==f"127.0.0.1:{self.server.server_port}"
+    def do_GET(self):
+        try:
+            if not self.allowed_host():return self.obj(403,dict(error="Loopback host required"))
+            path=urlsplit(self.path).path
+            if path=="/":return self.reply(200,self.server.page,"text/html; charset=utf-8")
+            if path=="/recorder/status":return self.obj(200,self.server.manager.snapshot())
+            if path not in ("/frame","/status","/motion","/analysis"):return self.obj(404,dict(error="Unknown path"))
+            try:
+                with urlopen(self.server.manager.client.url+self.path,timeout=4) as r:
+                    body=r.read(8*1024**2+1)
+                    if len(body)>8*1024**2:raise ValueError("Preview packet too large")
+                    return self.reply(r.status,body,r.headers.get("Content-Type","application/octet-stream"))
+            except HTTPError as exc:return self.obj(exc.code,dict(error="Edge request failed"))
+            except (OSError,ValueError):return self.obj(503,dict(error="Edge unavailable"))
+        except (BrokenPipeError,ConnectionResetError,TimeoutError):pass
+    def do_POST(self):
+        try:
+            # Reject cross-site form/API actions and DNS rebinding; localhost only.
+            if not self.allowed_host() or self.headers.get("Origin")!=self.server.origin:
+                return self.obj(403,dict(error="Local same-origin request required"))
+            if self.headers.get("Content-Type","").split(";")[0]!="application/json":
+                return self.obj(415,dict(error="JSON required"))
+            try:
+                n=int(self.headers.get("Content-Length","0"))
+                if not 0<n<=4096:raise ValueError("Invalid request length")
+                data=json.loads(self.rfile.read(n))
+                if not isinstance(data,dict):raise ValueError("Expected object")
+                if self.path=="/recorder/start":
+                    self.server.manager.start(data.get("segment_seconds"),data.get("render",False),data.get("consent"))
+                elif self.path=="/recorder/stop":self.server.manager.request_stop()
+                else:return self.obj(404,dict(error="Unknown path"))
+                return self.obj(200,self.server.manager.snapshot())
+            except (ValueError,TypeError) as exc:return self.obj(400,dict(error=str(exc)))
+        except (BrokenPipeError,ConnectionResetError,TimeoutError):pass
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--url",default="http://10.77.0.2:8000")
+    p.add_argument("--root",type=Path,default=Path.home()/"JRMicroVision_Records")
+    p.add_argument("--port",type=int,default=8765)
+    p.add_argument("--min-free-gib",type=float,default=2)
+    p.add_argument("--no-open",action="store_true")
+    a=p.parse_args()
+    if not 0<a.port<65536 or not .5<=a.min_free_gib<=100:p.error("Invalid port or disk reserve")
+    token=os.environ.get("MICROVISION_RECORD_TOKEN") or getpass.getpass("Paste recorder token from Pi terminal: ")
+    if not token:raise SystemExit("Token required")
+    root=a.root.expanduser().resolve()
+    manager=Manager(EdgeClient(a.url,token),root,int(a.min_free_gib*1024**3))
+    server=LocalServer(a.port,manager)
+    print("MicroVision laptop dashboard:",server.origin,flush=True)
+    print("Recording folder:",root,flush=True)
+    print("MP4 rendering:", "available" if manager.render_available else "optional: install Pillow and FFmpeg",flush=True)
+    if not a.no_open:webbrowser.open(server.origin)
+    try:server.serve_forever(.2)
+    except KeyboardInterrupt:pass
+    finally:
+        manager.request_stop();server.server_close()
+        if manager.thread and manager.thread.is_alive():
+            print("Finishing recording / postprocessing. Please wait.",flush=True)
+            manager.thread.join()
+
+if __name__=="__main__":main()
