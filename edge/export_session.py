@@ -12,6 +12,7 @@ import json
 import math
 import shutil
 import subprocess
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 from record_session import MJPEGMatroska,FRAME_FIELDS
@@ -179,6 +180,20 @@ def find_ffmpeg():
         return imageio_ffmpeg.get_ffmpeg_exe()
     except (ImportError,RuntimeError,OSError):return None
 
+def run_ffmpeg_quiet(args):
+    """Run a console encoder without creating a console in a Windows GUI app."""
+    kwargs=dict(stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,check=True)
+    if sys.platform=="win32":
+        kwargs["creationflags"]=subprocess.CREATE_NO_WINDOW
+    try:
+        return subprocess.run(args,**kwargs)
+    except subprocess.CalledProcessError as exc:
+        # Surface encoder errors in the existing export dialog instead of a console.
+        message=(exc.stderr or b"").decode("utf-8",errors="replace").strip()
+        raise RuntimeError(f"FFmpeg failed (exit {exc.returncode}): {message[-220:] or 'no error output'}") from exc
+
+
 def render_session(session,source="full",progress=None):
     # Keep original camera time as VFR PTS (ms) using local streaming MJPEG,
     # then transcode only the rendered video to H.264.
@@ -228,8 +243,8 @@ def render_session(session,source="full",progress=None):
         finally:v.close()
         # ffmpeg may take time; never runs during the recording.
         if progress:progress(f"Segment {part_index}/{len(session_parts)} · encoding H.264 MP4")
-        subprocess.run([ffmpeg,"-nostdin","-v","error","-n","-i",str(scratch),"-c:v","libx264","-preset","fast",
-                        "-crf","21","-pix_fmt","yuv420p","-fps_mode","passthrough","-movflags","+faststart",str(partial)],check=True)
+        run_ffmpeg_quiet([ffmpeg,"-nostdin","-v","error","-n","-i",str(scratch),"-c:v","libx264","-preset","fast",
+                          "-crf","21","-pix_fmt","yuv420p","-fps_mode","passthrough","-movflags","+faststart",str(partial)])
         partial.rename(result);scratch.unlink();outputs.append(str(result.relative_to(session)))
     return outputs
 
