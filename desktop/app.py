@@ -18,7 +18,7 @@ from widgets import VideoWidget, FacesWidget, fmt
 from camera_settings import CameraDialog
 import brand
 
-VERSION="0.1.9"
+VERSION="0.1.10"
 
 STYLE="""
 QWidget { font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 13px; color: #182a30; }
@@ -647,8 +647,12 @@ def main():
     if args.self_test:
         assert win.video and win.faces and win.rec and win.pin and not win.windowIcon().isNull()
         if getattr(sys,"frozen",False):
-            import PIL, psutil
-            assert find_ffmpeg() and Path(find_ffmpeg()).is_file()
+            import PIL, psutil, imageio_ffmpeg
+            from export_session import run_ffmpeg_quiet
+            # Exercise the shipped binary rather than an FFmpeg on the runner PATH.
+            ffmpeg=Path(imageio_ffmpeg.get_ffmpeg_exe()).resolve()
+            assert ffmpeg.is_file() and ffmpeg.is_relative_to(Path(sys._MEIPASS).resolve())
+            run_ffmpeg_quiet([str(ffmpeg),"-version"])
         print("Qt native startup OK:",BINDING);win.close();return 0
     win.show();return run_app(app)
 if __name__=="__main__":sys.exit(main())
