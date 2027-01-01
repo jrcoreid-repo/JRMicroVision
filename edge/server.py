@@ -178,7 +178,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                     # worker exit. On uncertain timeout fail closed: no new recording.
                     try:
                         if result=="unknown":
-                            return self.respond(504,b"Poweroff request status unknown; check Pi","text/plain")
+                            return self.respond(504,b"Poweroff request status unknown; check jrcore-edgeAI","text/plain")
                         return self.respond(200,encode_json({"state":"queued","delay_s":15}),"application/json")
                     finally:
                         stop.set()
