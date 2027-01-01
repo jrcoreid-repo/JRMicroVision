@@ -1,11 +1,11 @@
-# JR-CORE MicroVision Desktop v0.1.6
+# JR-CORE MicroVision Desktop v0.1.7
 
 Native Qt operator console for the Raspberry Pi / Hailo jrcore-edgeAI v0.6.x protocol.
 Compact workspace update to the experimental native desktop, not a finished Windows release.
 No WebView2, Chromium, browser tabs, local web server, or AI model execution
 on the laptop. The existing browser dashboard remains available for debugging.
 
-## Compact workspace (v0.1.6)
+## Compact workspace (v0.1.7)
 
 Overlay toggles are grouped at the left of live video; fullscreen and camera
 settings are at the right. Recording controls remain in the session header.
@@ -39,6 +39,16 @@ authorization are unchanged. Native vector icons require no extra packages.
   With the old engine, the rate is unavailable until it is updated. No new
   thread, network request or dependency is introduced. Rates also appear
   in the session telemetry CSV (blank if unavailable).
+- Stop immediately disables Start/Stop and opens a compact non-modal
+  finalization banner. It shows buffered events remaining, source file
+  finalization, CSV export, optional face crop export and annotated MP4
+  rendering/encoding as each actually runs. An indeterminate activity bar
+  and elapsed time avoid guessing an ETA or completion percentage. Segment
+  and frame/event counts are reported where available. A persistent,
+  dismissible success/warning/error banner and Open session folder action
+  are shown when finished; saved source archives are distinguished from
+  optional export failures. Start becomes available only when the recorder
+  worker has exited. Long optional MP4 exports can be disabled at Start.
 - No camera/Hailo inference changes. The new recording profile drops all
   720p video archives and removes the native display JPEG writer.
 
@@ -72,8 +82,9 @@ authorization are unchanged. Native vector icons require no extra packages.
 Safe Shutdown requires jrcore-edgeAI v0.6.1 or later. Update to v0.6.2
 for source-only recording without redundant preview traffic. Update to
 v0.6.5 for live Ethernet throughput and camera controls. Stop the old
-engine with Ctrl+C (finish any recording first), then update the **same**
-branch on both machines. The one-time root installer adds a fixed systemd
+engine with Ctrl+C (finish any recording first), then update the branch below.
+If jrcore-edgeAI v0.6.5 is already running, the v0.1.7 finalization UI is
+desktop-only: no device restart or update is required. The one-time root installer adds a fixed systemd
 poweroff helper and exact sudoers command for the non-root engine account;
 it does not start the helper, install an autostart unit, or power off the Pi.
 Without the installer/opt-in flag, ordinary streaming and recording remain
@@ -82,7 +93,7 @@ compatible with v0.6.0, but Safe Shutdown is unavailable.
 ```bash
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.6
+git switch desktop-v0.1.7
 git pull --ff-only
 cd edge
 # Only if not installed previously:
@@ -98,7 +109,7 @@ The Pi's raw archive is an unannotated 4K JPEG-derived stream, sampled at 10
 FPS by default; capture and AI remain targeted at 15 FPS. With recording
 inactive, the 4K encoder should remain idle.
 
-### Camera settings (v0.1.6)
+### Camera settings (v0.1.7)
 
 Pair normally and click Camera settings next to the live camera toolbar.
 The dialog reads supported control ranges from the configured camera, not
@@ -169,7 +180,7 @@ Use PowerShell in the existing repository clone:
 ```powershell
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.6
+git switch desktop-v0.1.7
 git pull --ff-only
 cd desktop
 py -3 -m venv .venv-desktop
