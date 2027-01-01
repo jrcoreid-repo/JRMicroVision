@@ -37,6 +37,7 @@ def main():
             win.pin.setText(pin);win.toggle_connect()
             wait(app,lambda:win.frame is not None and len(win.presented)>3)
             print("Paired and displayed",len(win.presented),"frames",flush=True)
+            assert win.video.link_state=="live" and not win.video.link_timer.isActive()
             assert win.camera_controls
             wait(app,lambda:bool(win.status.get("system",{}).get("ethernet")))
             assert win.status["system"]["ethernet"]["reason"]=="mock"
@@ -98,6 +99,8 @@ def main():
             assert len((path/"data/camera_controls.csv").read_text().splitlines())>1
             assert m["source"]["camera"]["revision"]==4
             print("MOCK PASS",m["counts"],activity,flush=True)
+            win.disconnect()
+            assert win.video.link_state=="waiting" and not win.video.link_timer.isActive()
             win.close();app.processEvents()
     finally:
         if win:
