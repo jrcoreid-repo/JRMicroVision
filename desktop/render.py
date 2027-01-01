@@ -4,6 +4,7 @@ import threading
 import time
 from qt_compat import QtCore as C, QtGui as G, Qt
 from protocol import Latest, point, box, number, integer, motion_valid
+from head_pose_format import record as head_record, axes as head_axes, AXIS_COLORS
 
 POSE_EDGES=((0,1),(0,2),(1,3),(2,4),(5,6),(5,7),(7,9),(6,8),(8,10),(5,11),(6,12),(11,12),(11,13),(13,15),(12,14),(14,16))
 CONTOURS=((33,160,158,133,153,144,33),(263,385,387,362,380,373,263),(61,40,37,0,267,270,291,321,314,17,84,91,61))
@@ -15,6 +16,7 @@ class Layers:
     face: bool=True
     mesh: bool=True
     heat: bool=False
+    head: bool=True
 
 @dataclass(frozen=True)
 class Rendered:
@@ -123,6 +125,16 @@ class Composer:
                     p.setPen(G.QPen(G.QColor(MESH),1));p.drawPoints(dots)
                     p.setRenderHint(G.QPainter.Antialiasing,True);p.setOpacity(.58)
                     p.setPen(pen(POSE,.9*s));p.drawLines(path);p.setOpacity(1.)
+                if layers.head:
+                    groups=[[],[],[]]
+                    for face in faces:
+                        a=head_axes(head_record(face,packet.frame_id,packet.sensor_ns))
+                        if a:
+                            for i,end in enumerate(a[1:]):groups[i].append(C.QLineF(qp(a[0],w,h),qp(end,w,h)))
+                    p.setOpacity(.80)
+                    for color,lines in zip(AXIS_COLORS,groups):
+                        p.setPen(pen(color,1.25*s));p.drawLines(lines)
+                    p.setOpacity(1.)
         finally:p.end()
         return Rendered(decoded,img,layers,applied,(time.perf_counter()-start)*1000)
 
