@@ -95,3 +95,67 @@ class RecordingTests(unittest.TestCase):
             info=json.loads(p)
             self.assertEqual(info["streams"][0]["codec_name"],"mjpeg")
             self.assertEqual([float(x["pts_time"]) for x in info["packets"]],[0,.067,.2])
+
+class PreviewAndPhotoTests(unittest.TestCase):
+    def test_preview_packet_kind(self):
+        h=RecordHistory(4096,10);h.publish("preview",1,100,b"jpeg")
+        a,b=h.after(0);self.assertEqual(read_packet(event_header(a)+b),(a,b))
+
+    def test_preview_archive_and_interval_photos(self):
+        try:from PIL import Image
+        except ImportError:self.skipTest("Pillow optional")
+        from export_session import export_face_samples,render_session
+        def jpg(size,color):
+            b=io.BytesIO();Image.new("RGB",size,color).save(b,"JPEG");return b.getvalue()
+        full=jpg((320,180),"red");preview=jpg((160,90),"green")
+        stop=threading.Event();clock=20_000_000_000
+        class Client(FakeClient):
+            def info(self):
+                return dict(super().info(),resolution=[320,180],preview_resolution=[160,90])
+        ev=[]
+        for seq,ts,publication,mismatch in [(11,1_000_000_000,clock,False),
+                                             (12,2_000_000_000,clock+1_000_000_000,False),
+                                             (13,11_000_000_000,clock+10_000_000_000,True),
+                                             (14,12_000_000_000,clock+11_000_000_000,False)]:
+            evt=6+len(ev)
+            a_ts=ts+1 if mismatch else ts
+            data=dict(frame_id=seq,sensor_ns=a_ts,poses=[],faces=[
+                dict(track_id=4,score=.9,box=[.1,.1,.6,.8],mesh_status="small"),
+                dict(track_id=8,score=.9,box=[.1,.1,.15,.15],mesh_status="small")])
+            ev.extend([item(evt,"video",seq,ts,publication,full),
+                       item(evt+1,"preview",seq,ts,publication+1,preview),
+                       item(evt+2,"analysis",seq,a_ts,publication+2,data)])
+        with tempfile.TemporaryDirectory() as d:
+            path=record(Client(stop,ev),Path(d),5,stop,lambda s:None,0,
+                        dict(require_preview=True,face_sample_seconds=10,face_sample_consent=True))
+            m=json.loads((path/"session.json").read_text());self.assertEqual(m["counts"]["preview"],4)
+            self.assertEqual(m["preview_payload_bytes"],4*len(preview))
+            for p in m["parts"]:
+                part=path/p["name"]
+                with (part/"preview_frames.csv").open() as f:
+                    for r in csv.DictReader(f):
+                        with (part/"preview_720p.mkv").open("rb") as v:
+                            v.seek(int(r["jpeg_offset"]));self.assertEqual(v.read(int(r["jpeg_bytes"])),preview)
+            data=export_csv(path)
+            with (data/"preview_frames.csv").open() as f:self.assertEqual(len(list(csv.DictReader(f))),4)
+            # Consent is mandatory even when files and landmarks are available.
+            denied=dict(m,outputs={"face_sample_seconds":10,"face_sample_consent":False})
+            (path/"session.json").write_text(json.dumps(denied))
+            with self.assertRaisesRegex(ValueError,"not explicitly consented"):export_face_samples(path)
+            self.assertFalse((path/"face_samples").exists())
+            (path/"session.json").write_text(json.dumps(m))
+            result=export_face_samples(path);self.assertEqual(result["samples"],2)
+            with (path/"face_samples"/"index.csv").open() as f:photos=list(csv.DictReader(f))
+            self.assertEqual([int(r["frame_id"]) for r in photos],[11,14])
+            self.assertEqual([r["track_id"] for r in photos],["4","4"])
+            for row in photos:
+                with Image.open(path/"face_samples"/row["file"]) as crop:
+                    self.assertEqual(crop.size,(160,126))
+            self.assertEqual(export_face_samples(path),result)
+            # Optional real decoder/encoder available in the development harness.
+            if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+                rendered=render_session(path,"preview");self.assertEqual(len(rendered),2)
+                for name in rendered:
+                    result=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_name,width,height","-of","json",str(path/name)]))
+                    self.assertEqual(result["streams"][0]["codec_name"],"h264")
+                    self.assertEqual(result["streams"][0]["width"],160)

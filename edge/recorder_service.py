@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from urllib.request import urlopen
 from urllib.error import HTTPError
 from record_session import EdgeClient, record
-from export_session import export_csv, render_session, read_manifest
+from export_session import export_csv, render_session, read_manifest, export_face_samples
 
 HERE=Path(__file__).resolve().parent
 
@@ -22,8 +22,9 @@ class Manager:
     def __init__(self,client,root,min_free):
         self.client=client;self.root=root;self.min_free=min_free
         self.lock=threading.Lock();self.thread=None;self.stop=None
-        self.render_available=bool(importlib.util.find_spec("PIL") and shutil.which("ffmpeg"))
-        self.state=dict(state="idle",render_available=self.render_available,root=str(root))
+        self.photos_available=bool(importlib.util.find_spec("PIL"))
+        self.render_available=bool(self.photos_available and shutil.which("ffmpeg"))
+        self.state=dict(state="idle",render_available=self.render_available,photos_available=self.photos_available,root=str(root))
 
     def snapshot(self):
         with self.lock:return dict(self.state)
@@ -35,34 +36,48 @@ class Manager:
                     self.state[k]=v
             if values.get("state")=="recording":self.state.pop("message",None)
 
-    def start(self,seconds,render,consent):
+    def start(self,seconds,render,consent,render_mode="both",face_seconds=0,face_consent=False):
         if consent is not True:raise ValueError("Confirm participant consent before starting")
         if type(seconds) is not int or not 5<=seconds<=1800:raise ValueError("Segment length must be 5–1800 seconds")
         if type(render) is not bool or (render and not self.render_available):
             raise ValueError("MP4 rendering needs Pillow and FFmpeg on PATH")
+        if render_mode not in ("preview","full","both"):raise ValueError("Invalid render mode")
+        if type(face_seconds) is not int or not (face_seconds==0 or 5<=face_seconds<=300):
+            raise ValueError("Face photo interval must be off or 5–300 seconds")
+        if face_seconds and (face_consent is not True or not self.photos_available):
+            raise ValueError("Face photos require explicit participant consent and Pillow")
+        outputs=dict(require_preview=True,render=render,render_mode=render_mode,
+                     face_sample_seconds=face_seconds,face_sample_consent=bool(face_seconds and face_consent is True))
         with self.lock:
             if self.thread and self.thread.is_alive():raise ValueError("Previous session still active")
             self.stop=threading.Event()
             self.state=dict(state="starting",frames=0,parts=0,bytes=0,elapsed_s=0,history_missing=0,
-                            video_id_gaps=0,render_available=self.render_available,root=str(self.root))
-            self.thread=threading.Thread(target=self.run,args=(seconds,render),name="session-recorder")
+                            video_id_gaps=0,preview_id_gaps=0,preview_frames=0,render_available=self.render_available,
+                            photos_available=self.photos_available,root=str(self.root),outputs=outputs)
+            self.thread=threading.Thread(target=self.run,args=(seconds,outputs),name="session-recorder")
             self.thread.start()
 
-    def run(self,seconds,render):
+    def run(self,seconds,outputs):
         folder=None
         try:
-            folder=record(self.client,self.root,seconds,self.stop,self.update,self.min_free)
+            folder=record(self.client,self.root,seconds,self.stop,self.update,self.min_free,outputs)
             if read_manifest(folder).get("stop_reason")=="disk_reserve":
                 self.update(dict(state="complete",folder=str(folder),
                                  message="Disk reserve reached. Recording saved; free space before running export_session.py."))
                 return
             self.update(dict(state="exporting",folder=str(folder)))
             export_csv(folder)
-            if render:
+            if outputs["face_sample_seconds"]:
+                self.update(dict(state="sampling"))
+                result=export_face_samples(folder)
+                self.update(dict(face_samples=result["samples"]))
+            rendered=[]
+            if outputs["render"]:
                 self.update(dict(state="rendering"))
-                outputs=render_session(folder)
-            else:outputs=[]
-            self.update(dict(state="complete",rendered_segments=len(outputs)))
+                mode=outputs["render_mode"]
+                if mode in ("preview","both"):rendered.extend(render_session(folder,"preview"))
+                if mode in ("full","both"):rendered.extend(render_session(folder,"full"))
+            self.update(dict(state="complete",rendered_segments=len(rendered)))
         except Exception as exc:
             self.update(dict(state="error",message=str(exc)[:400]))
 
@@ -132,7 +147,8 @@ class Handler(BaseHTTPRequestHandler):
                 data=json.loads(self.rfile.read(n))
                 if not isinstance(data,dict):raise ValueError("Expected object")
                 if self.path=="/recorder/start":
-                    self.server.manager.start(data.get("segment_seconds"),data.get("render",False),data.get("consent"))
+                    self.server.manager.start(data.get("segment_seconds"),data.get("render",False),data.get("consent"),
+                        data.get("render_mode","both"),data.get("face_sample_seconds",0),data.get("face_sample_consent",False))
                 elif self.path=="/recorder/stop":self.server.manager.request_stop()
                 else:return self.obj(404,dict(error="Unknown path"))
                 return self.obj(200,self.server.manager.snapshot())
@@ -156,6 +172,7 @@ def main():
     print("MicroVision laptop dashboard:",server.origin,flush=True)
     print("Recording folder:",root,flush=True)
     print("MP4 rendering:", "available" if manager.render_available else "optional: install Pillow and FFmpeg",flush=True)
+    print("Face photo export:", "available with separate consent" if manager.photos_available else "optional: install Pillow",flush=True)
     if not a.no_open:webbrowser.open(server.origin)
     try:server.serve_forever(.2)
     except KeyboardInterrupt:pass

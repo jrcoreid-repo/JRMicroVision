@@ -92,6 +92,8 @@ class MJPEGMatroska:
             self.f.seek(0,os.SEEK_END)
         finally:sync_close(self.f)
 
+FRAME_FIELDS=["event_id","frame_id","sensor_ns","pts_ms","jpeg_offset","jpeg_bytes","source_id_gap","received_utc"]
+
 class Segment:
     def __init__(self,root,number,info):
         self.name=f"part_{number:04d}"
@@ -101,8 +103,10 @@ class Segment:
         self.events=(self.folder/"events.jsonl").open("x",encoding="utf-8",buffering=1)
         self.framefile=(self.folder/"frames.csv").open("x",newline="",encoding="utf-8",buffering=1)
         self.frames=csv.writer(self.framefile)
-        self.frames.writerow(["event_id","frame_id","sensor_ns","pts_ms","jpeg_offset","jpeg_bytes","source_id_gap","received_utc"])
-        self.video=None;self.video_bytes=0;self.counts={};self.first=None;self.last=None
+        self.frames.writerow(FRAME_FIELDS)
+        self.video=None;self.video_bytes=0;self.preview=None;self.preview_bytes=0
+        self.preview_file=None;self.preview_frames=None
+        self.counts={};self.first=None;self.last=None
 
     def event(self,hdr,payload,gap,frame_floor=0):
         kind=hdr["kind"];received=utc()
@@ -114,6 +118,16 @@ class Segment:
             offset,ms=self.video.write(payload,hdr["sensor_ns"])
             self.frames.writerow([hdr["event_id"],hdr["source_seq"],hdr["sensor_ns"],ms,offset,len(payload),gap,received])
             self.video_bytes+=len(payload)
+        elif kind=="preview":
+            if self.preview is None:
+                geometry=self.info.get("preview_resolution")
+                if not geometry:raise ValueError("Preview archive geometry missing; update both devices")
+                self.preview=MJPEGMatroska(self.folder/"preview_720p.mkv",*geometry,self.info["fps"])
+                self.preview_file=(self.folder/"preview_frames.csv").open("x",newline="",encoding="utf-8",buffering=1)
+                self.preview_frames=csv.writer(self.preview_file);self.preview_frames.writerow(FRAME_FIELDS)
+            offset,ms=self.preview.write(payload,hdr["sensor_ns"])
+            self.preview_frames.writerow([hdr["event_id"],hdr["source_seq"],hdr["sensor_ns"],ms,offset,len(payload),gap,received])
+            self.preview_bytes+=len(payload)
         else:
             data=json.loads(payload)
             if kind=="analysis" and (data["frame_id"],data["sensor_ns"])!=(hdr["source_seq"],hdr["sensor_ns"]):
@@ -136,14 +150,19 @@ class Segment:
 
     def close(self,commit=True):
         errors=[]
-        for close in ([self.video.close] if self.video else [])+[lambda:sync_close(self.framefile),lambda:sync_close(self.events)]:
+        closers=[v.close for v in (self.video,self.preview) if v is not None]
+        for close in closers:
             try:close()
             except Exception as exc:errors.append(exc)
+        for f in (self.framefile,self.preview_file,self.events):
+            if f is not None and not f.closed:
+                try:sync_close(f)
+                except Exception as exc:errors.append(exc)
         if errors:raise errors[0]
         if not commit:return None
         self.folder.rename(self.folder.with_name(self.name))
         return dict(name=self.name,first_event=self.first,last_event=self.last,counts=self.counts,
-                    video_payload_bytes=self.video_bytes)
+                    video_payload_bytes=self.video_bytes,preview_payload_bytes=self.preview_bytes)
 
 class EdgeClient:
     def __init__(self,url,token):
@@ -164,7 +183,7 @@ class EdgeClient:
         data=self.get("/record/next?"+urlencode(dict(after=cursor,run=run_id)))
         return read_packet(data) if data is not None else None
 
-def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3):
+def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3,outputs=None):
     """Start at a fresh cursor; never write pre-start buffered events.
     Single disk writer, no accumulating laptop queue. Fail on source restart.
     """
@@ -173,13 +192,17 @@ def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3):
     if shutil.disk_usage(root).free<min_free_bytes:
         raise OSError("Insufficient free disk space")
     info=client.info()
+    outputs=dict(outputs or {})
+    if outputs.get("require_preview") and not info.get("preview_resolution"):
+        raise ValueError("Update Pi to edge-v0.5.1 for the preview archive")
     session_id=datetime.now().strftime("%Y%m%d_%H%M%S")+"_"+uuid.uuid4().hex[:8]
     folder=root/session_id;folder.mkdir()
-    manifest=dict(schema=1,session_id=session_id,state="recording",started_utc=utc(),
+    manifest=dict(schema=2,session_id=session_id,state="recording",started_utc=utc(),
                   segment_seconds=segment_seconds,source=info,parts=[],history_missing=0,
-                  source_id_gaps={},counts={},video_payload_bytes=0,prestart_discarded=0)
+                  source_id_gaps={},counts={},video_payload_bytes=0,preview_payload_bytes=0,
+                  prestart_discarded=0,outputs=outputs)
     cursor=info["latest"];last_source=dict(info["sources"])
-    frame_floor=max(info.get("preview_frame",0),*(info["sources"].get(k,0) for k in ("video","analysis","motion")))
+    frame_floor=max(info.get("preview_frame",0),*(info["sources"].get(k,0) for k in ("video","preview","analysis","motion")))
     manifest["start_frame_floor"]=frame_floor
     mp=folder/"session.json";atomic_json(mp,manifest)
     first_clock=None;bucket=None;seg=None;last_clock=None;last_check=0
@@ -223,16 +246,19 @@ def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3):
             if before is not None and seq<=before:raise ValueError("source sequence reset: "+kind)
             gap=max(0,seq-before-1) if before is not None else 0
             last_source[kind]=seq;cursor=hdr["event_id"]
-            if kind in ("video","analysis","motion") and seq<=frame_floor:
+            if kind in ("video","preview","analysis","motion") and seq<=frame_floor:
                 manifest["prestart_discarded"]+=1
                 continue
             seg.event(hdr,payload,gap,frame_floor)
             manifest["source_id_gaps"][kind]=manifest["source_id_gaps"].get(kind,0)+gap
             manifest["counts"][kind]=manifest["counts"].get(kind,0)+1
             if kind=="video":manifest["video_payload_bytes"]+=len(payload)
+            if kind=="preview":manifest["preview_payload_bytes"]+=len(payload)
             progress(dict(state="stopping" if stop.is_set() else "recording",
                           frames=manifest["counts"].get("video",0),parts=len(manifest["parts"])+1,
-                          bytes=manifest["video_payload_bytes"],elapsed_s=(clock-first_clock)/1e9,
+                          bytes=manifest["video_payload_bytes"]+manifest["preview_payload_bytes"],
+                          preview_frames=manifest["counts"].get("preview",0),
+                          preview_id_gaps=manifest["source_id_gaps"].get("preview",0),elapsed_s=(clock-first_clock)/1e9,
                           history_missing=manifest["history_missing"],video_id_gaps=manifest["source_id_gaps"].get("video",0),
                           free_bytes=shutil.disk_usage(folder).free if kind=="telemetry" else None))
         if seg is not None:
