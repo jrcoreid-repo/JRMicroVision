@@ -6,26 +6,35 @@ const script=fs.readFileSync(path.join(__dirname,"../viewer.html"),"utf8").split
 class Context{
  constructor(){this.ops=[]}
  createImageData(w,h){return {data:new Uint8ClampedArray(w*h*4),width:w,height:h}}
+ measureText(s){return {width:s.length*6}}
 }
-for(const k of ["clearRect","drawImage","putImageData","beginPath","moveTo","lineTo","arc","stroke","fill","fillRect"]){
+for(const k of ["clearRect","drawImage","putImageData","beginPath","moveTo","lineTo","arc","stroke","fill","fillRect","fillText"]){
  Context.prototype[k]=function(...args){this.ops.push([k,...args])};
 }
-class Canvas{
- constructor(w=300,h=150){this._w=w;this._h=h;this.resizes=0;this.ctx=new Context()}
+class Element{
+ constructor(){this.textContent="";this.style={};this.dataset={};this.hidden=true;this.open=false;this.children=[]}
+ setAttribute(k,v){this[k]=v}
+ addEventListener(){}
+ append(...items){for(const item of items){item.remove();item.parent=this;this.children.push(item)}}
+ remove(){if(this.parent){this.parent.children=this.parent.children.filter(x=>x!==this);this.parent=null}}
+ replaceChildren(...items){for(const c of this.children)c.parent=null;this.children=[];this.append(...items)}
+}
+class Canvas extends Element{
+ constructor(w=300,h=150){super();this._w=w;this._h=h;this.resizes=0;this.ctx=new Context()}
  set width(n){this._w=n;this.resizes++}get width(){return this._w}
  set height(n){this._h=n;this.resizes++}get height(){return this._h}
  getContext(){return this.ctx}
 }
 const els={};
-const el=id=>els[id]??=(id==="view"||id==="overlay"?new Canvas(1280,720):{textContent:"",style:{},dataset:{},hidden:true,open:false,setAttribute(){},addEventListener(){}});
-const doc={getElementById:el,createElement:tag=>tag==="canvas"?new Canvas():el(tag),addEventListener(){},hidden:false};
+const el=id=>els[id]??=(id==="view"||id==="overlay"?new Canvas(1280,720):new Element());
+const doc={getElementById:el,createElement:tag=>tag==="canvas"?new Canvas():new Element(),addEventListener(){},hidden:false};
 const context=vm.createContext({document:doc,TextDecoder,Uint8Array,Uint8ClampedArray,DataView,Blob,performance,setTimeout,console});
 vm.runInContext(script,context);
 const run=src=>vm.runInContext(src,context);
 const ops=()=>el("overlay").ctx.ops;
 const count=name=>ops().filter(x=>x[0]===name).length;
 function packet(data){
- const hdr=Buffer.from(JSON.stringify(data)), buf=Buffer.alloc(4+hdr.length+3);
+ const hdr=Buffer.from(JSON.stringify(data)),buf=Buffer.alloc(4+hdr.length+3);
  buf.writeUInt32LE(hdr.length);hdr.copy(buf,4);buf.set([1,2,3],4+hdr.length);
  context.buf=buf.buffer.slice(buf.byteOffset,buf.byteOffset+buf.byteLength);
  return run("parsePacket(buf)");
@@ -45,11 +54,24 @@ run("resizeIfNeeded(640,360);resizeIfNeeded(640,360)");
 assert.equal(el("view").resizes,2);assert.equal(el("overlay").resizes,2);
 run(`
  lastHeader={frame_id:20,analysis:{poses:[{box:[.15,.1,.85,.9],points:Array.from({length:17},(_,i)=>[.2+i*.025,.3+i*.02,.9])}],
-  faces:[{box:[.2,.1,.5,.4],points:[[.2,.2,.9]],mesh_status:"ok",mesh:Array.from({length:468},(_,i)=>[.3+(i%18)*.004,.2+Math.floor(i/18)*.003,0])}]}};
+  faces:[{track_id:1,box:[.2,.1,.5,.4],points:[[.2,.2,.9]],mesh_status:"ok",mesh:Array.from({length:468},(_,i)=>[.3+(i%18)*.004,.2+Math.floor(i/18)*.003,0]),
+        activity:{motion_pct_eye_distance_s:12,eye_opening_pct:22,mouth_opening_pct:8,history:[[600,7,20,7],[400,null,null,null],[200,12,22,8],[0,11,22,8]]}}]}};
  drawOverlay()
 `);
-assert(count("lineTo")>10);assert(count("arc")===17);assert(count("fillRect")===468);
+assert(count("lineTo")>10);assert(count("arc")===17);assert(count("fillRect")===469);assert(count("fillText")===1);
 assert.equal(el("view").ctx.ops.length,0,"overlay changes must not touch video");
+run("renderCards(lastHeader,true)");
+assert.equal(el("faceCards").children.length,1);assert.equal(el("faceCount").textContent,"1 detected");
+const card=run("faceCards.get(1)");
+assert.equal(card.val.textContent,"12.0%/s");assert.equal(card.eye.textContent,"22.0%");
+assert.equal(card.thumbCtx.ops.filter(x=>x[0]==="drawImage").length,1);
+assert(card.chartCtx.ops.filter(x=>x[0]==="moveTo").length>=4,"missing value breaks chart path");
+run("renderCards(lastHeader,true)");assert.equal(run("faceCards.get(1)"),card,"reuse existing keyed card");
+run("lastHeader.analysis.faces.push({track_id:2,box:[.6,.2,.7,.4],mesh_status:'small',activity:{history:[]}});renderCards(lastHeader,true)");
+assert.equal(el("faceCards").children.length,2);
+assert.equal(run("faceCards.get(2).val.textContent"),"—");
+run("lastHeader.analysis.faces.shift();renderCards(lastHeader,true)");
+assert.equal(el("faceCards").children.length,1);assert.equal(run("faceCards.has(1)"),false);
 el("pose").onclick();el("face").onclick();el("mesh").onclick();
 el("overlay").ctx.ops=[];run("drawOverlay()");
 assert.equal(count("stroke"),0);assert.equal(count("fillRect"),0);
@@ -59,5 +81,5 @@ assert(run("heatPixels.data[3]===0&&heatPixels.data[7]>0&&heatPixels.data[11]>he
 el("overlay").ctx.ops=[];run("lastHeader.frame_id=32;drawOverlay()");
 assert.equal(count("drawImage"),0);assert.equal(el("legend").hidden,true);
 run("connected=false;lastPacketAt=performance.now()-3000;health()");
-assert.equal(run("lastHeader"),null);assert.equal(el("state").dataset.state,"wait");
-console.log("Viewer checks passed: exact packet identity, resize-on-change, layers, heat, stale frame gating.");
+assert.equal(run("lastHeader"),null);assert.equal(el("state").dataset.state,"wait");assert.equal(el("faceCards").children.length,0);
+console.log("Viewer checks passed: exact packet identity, resize-on-change, layers, per-track cards, missing-value chart breaks, heat and stale-frame gating.");

@@ -414,6 +414,68 @@ Pi/Windows performance trial are still required.
 node tests/test_viewer.cjs
 ```
 
+### Edge v0.4.1 — light workbench and per-face activity
+
+A white/light dashboard with the same video-first corner brackets, pose
+and dense meshes. Below the video, detected face cards show the current
+matched-preview crop, temporary track code (F01, F02, ...), mesh
+availability, current measured facial motion, a 10-second trend, and
+eye/mouth opening ratios. Colors and track codes do not imply identity,
+emotion, engagement or performance. No recordings or extra camera streams.
+
+The Pi inference owner now measures short-lived, anonymous geometric
+tracks using bounding-box IoU and centroid consistency. A track expires
+after 450 ms without observation; ambiguous associations retire the old
+history and start a new code. This is not biometric recognition, and
+frequent occlusion/crossings can still swap or reset IDs. No names, face
+embeddings or cross-session identifiers. State is bounded by 256 tracks
+and 64 chart points per track; history is limited to 10 seconds, sampled
+approximately at 5 Hz. A gap or invalid mesh produces missing values,
+not zero activity, and breaks the line. Tracking is for currently visible
+observations; the browser removes missing face cards when it refreshes.
+
+Motion is the mean displacement per second of selected eyelid, brow and
+lip landmark positions after 2D translation, scale and in-plane roll
+normalization using eye corners 33 and 263. Units: percent of eye-corner
+distance per second. This is a descriptive image-space measure, not a
+micro-expression/emotion classifier; out-of-plane head motion, perspective,
+occlusion and model noise confound it. Eye and mouth numbers are existing
+gap-to-width ratios expressed as percentages (eye value is the average of
+two valid eye ratios). Neither is a measure of affect or engagement.
+No motion value until two valid successive observations within 250 ms.
+No filling or interpolation across missing landmark observations.
+
+All matching, motion and scalar history are computed on the Pi. The
+browser receives those results in the same exact-frame metadata packet,
+reuses card elements by track code, and refreshes cards at most about
+5 Hz. Thumbnail crops reuse the decoded preview canvas; no additional
+JPEG streams or face crops from the Pi. Off-screen thumbnail/chart draws
+pause using IntersectionObserver if supported. All visible motion charts
+share an explicit automatically chosen vertical scale, with gaps for
+missing values. The main overlay remains independent of the cards.
+
+No changes to the camera configuration, Hailo models, mesh selection
+budget, shared-memory ring, archive or motion-grid worker. The additional
+`face_activity` timing is included in total inference latency and the
+benchmark. Face tracking is intentionally simple and not validated for
+crowded scenes. Pi performance and accuracy are pending field testing.
+
+```bash
+cd ~/JRMicroVision-edge/edge
+python3 main.py --ai mesh --no-archive --mesh-overlap --mesh-workers 2 --cv-threads 1 --detector-preprocess yuv
+# Optional separate terminal after warmup:
+python3 bench_engine.py --seconds 60
+```
+
+Development checks: 36 Python tests passed, four OpenCV tests skipped;
+Node viewer checks cover temporary ID card reuse/removal, missing-value
+chart gaps, packet identity and stale frame gating. A synthetic 200-face
+fixture with 64 meshes and 10-second histories encoded below the 2 MiB
+metadata slot limit; this is a representative size check, not a full
+classroom throughput guarantee. Actual visual layout and browser/Pi
+performance need a live test. Only observe consenting participants on
+the trusted LAN; no emotion or student scoring inference.
+
 ### Phase 3 — laptop archive
 
 Copy only `edge/record_client.py` to a Windows laptop with Python 3 or clone the repository there. No pip dependencies for this client.
