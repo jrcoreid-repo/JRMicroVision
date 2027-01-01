@@ -43,6 +43,10 @@ def main():
         if b["count"]<f["count"] or b["skipped"]<f["skipped"]:
             raise SystemExit("Engine counters reset during benchmark")
         print(f'{name:9s} {(b["count"]-f["count"])/dt:6.2f} Hz | skipped delta {b["skipped"]-f["skipped"]}')
+    if last.get("expression_enabled"):
+        exp=last.get("expression") or {}
+        print("Expression experiment:",exp.get("state","starting"),"|",exp.get("counts") or {})
+        if exp.get("error"):print("Expression model error:",exp["error"])
     if not samples: return
     counts=[d["merged_count"] for d,_ in samples]
     global_counts=[d["global_count"] for d,_ in samples]

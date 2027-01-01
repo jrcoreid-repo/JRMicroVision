@@ -15,6 +15,7 @@ from shared import Slot, Stats, FrameRing
 from workers import capture, encode, motion
 from inference import inference, POSE, FACE, MESH
 from server import serve
+from expression import expression_worker,MODEL as EXPRESSION_MODEL
 
 
 def arguments():
@@ -45,6 +46,11 @@ def arguments():
     p.add_argument("--mesh-min-px",type=int,default=48,help="Minimum face short side in 4K source pixels")
     p.add_argument("--mesh-margin",type=float,default=1.35)
     p.add_argument("--main-ring",type=int,default=4,help="4K history slots in mesh mode")
+    p.add_argument("--expression-experiment",action="store_true",help="Opt-in CPU visual-expression model experiment, no recording or emotion inference")
+    p.add_argument("--expression-model",default=EXPRESSION_MODEL)
+    p.add_argument("--expression-fps",type=float,default=3,help="Total face classification attempts per second, shared across tracks")
+    p.add_argument("--expression-min-px",type=int,default=96)
+    p.add_argument("--expression-score-mode",choices=["auto","logits","probabilities"],default="auto")
     p.add_argument("--no-archive",action="store_true",help="Skip 4K JPEG encoding (still acquire 4K for face crops)")
     p.add_argument("--pose-threshold",type=float,default=.35)
     p.add_argument("--face-threshold",type=float,default=.5)
@@ -64,6 +70,8 @@ def arguments():
             and 1<=a.mesh_workers<=4 and (not a.mesh_overlap or a.ai=="mesh")
             and (a.face_grid==1 or a.ai=="mesh")
             and 16<=a.mesh_min_px<=512 and 1<=a.mesh_margin<=2 and 2<=a.main_ring<=8
+            and 0<a.expression_fps<=10 and 48<=a.expression_min_px<=512
+            and (not a.expression_experiment or (a.ai=="mesh" and a.no_archive and not a.mock))
             and not (a.mock and a.ai!="off")):
         p.error("Invalid dimensions/aspect, frame rate, quality, thread or model settings")
     return a
@@ -79,9 +87,11 @@ def run(cfg):
     preview=Slot(ctx,cfg.preview_width*cfg.preview_height*3)
     predictions=Slot(ctx,2*1024*1024)
     heat=Slot(ctx,128*1024)
+    expression=Slot(ctx,256*1024) if cfg.expression_experiment else None
     names=["capture","preview","motion","network"]
     if not cfg.no_archive: names.append("jpeg4k")
     if cfg.ai!="off": names.append("hailo")
+    if expression is not None: names.append("expression")
     stats={name:Stats(ctx) for name in names}
     jobs=[
         ("capture",capture,(cfg,stop,main,low,stats["capture"])),
@@ -90,7 +100,8 @@ def run(cfg):
     ]
     if not cfg.no_archive: jobs.append(("jpeg4k",encode,(cfg,stop,main,archive,stats["jpeg4k"])))
     if cfg.ai!="off": jobs.append(("hailo",inference,(cfg,stop,low,predictions,stats["hailo"],main)))
-    jobs.append(("network",serve,(cfg,stop,preview,archive,predictions,heat,stats,stats["network"])))
+    if expression is not None: jobs.append(("expression",expression_worker,(cfg,stop,main,predictions,expression,stats["expression"])))
+    jobs.append(("network",serve,(cfg,stop,preview,archive,predictions,heat,stats,stats["network"],expression)))
     processes=[]
     # Let the parent coordinate shutdown, without interrupting children holding locks.
     def shutdown(*_): stop.set()

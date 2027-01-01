@@ -50,6 +50,11 @@ class Stats:
             v[4] = elapsed * 1000
             v[5] += size
 
+    def touch(self):
+        """Heartbeat without counting an inference while an optional worker is idle."""
+        with self.values.get_lock():
+            self.values[0] = time.monotonic()
+
     def snapshot(self):
         with self.values.get_lock():
             last, count, skipped, failures, ms, byte_count = self.values[:]

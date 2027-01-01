@@ -66,6 +66,19 @@ button[aria-pressed=true]::before{background:var(--accent)}
 .face-ratios{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
 .face-ratios span{display:block;font-size:11px;color:var(--muted)}
 .face-ratios strong{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
+.expression-panel{margin-top:12px;border-top:1px solid var(--line);padding-top:11px}
+.expression-panel[hidden],.expression-bars[hidden]{display:none}
+.expression-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
+.expression-head span{font-size:11px;color:var(--muted)}
+.expression-head strong{font-size:13px;font-weight:650;color:var(--accent)}
+.expression-state{font-size:10px;color:var(--muted);margin:0 0 7px}
+.expression-bars{display:grid;gap:5px}
+.expression-row{display:grid;grid-template-columns:68px minmax(0,1fr) 37px;align-items:center;gap:8px;font-size:11px;color:var(--muted)}
+.expression-track{height:6px;background:#e7edee;border-radius:3px;overflow:hidden}
+.expression-fill{height:100%;background:#83c4b7;width:0;border-radius:3px}
+.expression-row[data-top=true] .expression-fill{background:#168b77}
+.expression-row[data-top=true]{color:var(--text);font-weight:600}
+.expression-score{text-align:right;font-variant-numeric:tabular-nums}
 .faces-empty{font-size:12px;color:var(--muted);margin:0;padding:12px 0}
 .faces-empty[hidden]{display:none}
 .faces-foot{font-size:10px;color:var(--muted);margin:8px 0 0}
@@ -158,7 +171,7 @@ td{color:var(--text)}
   <div class="faces-head"><h2>Face activity</h2><span id="faceCount">0 detected</span></div>
   <div class="face-grid" id="faceCards"></div>
   <p class="faces-empty" id="facesEmpty">Waiting for detected faces.</p>
-  <p class="faces-foot" id="activityNote" hidden>Motion: % eye-corner distance/s. Opening: gap ÷ width. Temporary session IDs, not emotion or engagement scores.</p>
+  <p class="faces-foot" id="activityNote" hidden>Motion: % eye-corner distance/s. Opening: gap ÷ width. Temporary session IDs. Expression bars are experimental visual-category scores, not actual emotions or engagement.</p>
 </section>
 </main>
 </div>
@@ -172,6 +185,7 @@ const contours=[[33,160,158,133,153,144,33],[263,385,387,362,380,373,263],[61,40
 const layers={pose:true,face:true,mesh:true,heat:false};
 let last=0,lastHeader=null,status={},motion=null,lastPacketAt=0,connected=false;
 const faceCards=new Map();let cardsAt=0;
+const expressionLabels=["Angry","Disgust","Fearful","Happy","Neutral","Sad","Surprised"];
 const cardObserver=typeof IntersectionObserver==="function"?new IntersectionObserver(entries=>{
  for(const e of entries){const card=faceCards.get(Number(e.target.dataset.track));if(card)card.visible=e.isIntersecting}
 },{rootMargin:"120px"}):null;
@@ -312,7 +326,22 @@ function packCard(id){
  const makeRatio=label=>{const box=document.createElement("div"),l=document.createElement("span"),v=document.createElement("strong");l.textContent=label;v.textContent="—";box.append(l,v);ratios.append(box);return v};
  const eye=makeRatio("Eye opening"),mouth=makeRatio("Mouth opening");
  text.append(line,ratios);root.append(head,chart,cap);
- return {root,visible:!cardObserver,thumb,thumbCtx:thumb.getContext("2d",{alpha:false}),chart,chartCtx:chart.getContext("2d"),quality,val,scale,eye,mouth};
+ const exp=document.createElement("div");exp.className="expression-panel";exp.hidden=true;
+ const expHead=document.createElement("div");expHead.className="expression-head";
+ const expTitle=document.createElement("span");expTitle.textContent="Expression model · experimental";
+ const expTop=document.createElement("strong");expHead.append(expTitle,expTop);
+ const expState=document.createElement("p");expState.className="expression-state";
+ const expBars=document.createElement("div");expBars.className="expression-bars";expBars.hidden=true;
+ const expRows=expressionLabels.map(label=>{
+  const row=document.createElement("div");row.className="expression-row";
+  const name=document.createElement("span");name.textContent=label;
+  const track=document.createElement("div");track.className="expression-track";
+  const fill=document.createElement("div");fill.className="expression-fill";track.append(fill);
+  const score=document.createElement("span");score.className="expression-score";row.append(name,track,score);expBars.append(row);
+  return {row,fill,score};
+ });
+ exp.append(expHead,expState,expBars);root.append(exp);
+ return {exp,expTop,expState,expBars,expRows,root,visible:!cardObserver,thumb,thumbCtx:thumb.getContext("2d",{alpha:false}),chart,chartCtx:chart.getContext("2d"),quality,val,scale,eye,mouth};
 }
 function clearFaceCards(message="No faces detected."){
  if(faceCards.size){for(const card of faceCards.values())cardObserver?.unobserve(card.root);$("faceCards").replaceChildren();faceCards.clear()}
@@ -344,6 +373,35 @@ function graph(card,history,max){
  c.stroke();if(points.length){const [x,y]=points[points.length-1];c.beginPath();c.arc(x,y,2,0,Math.PI*2);c.fill()}
  card.scale.textContent="0–"+max+"%/s";
 }
+function expressionScoreFor(face,header,expr){
+ if(!expr||expr.state!=="running"||face.mesh_status!=="ok")return null;
+ if(!Array.isArray(expr.labels)||expr.labels.length!==expressionLabels.length||expr.labels.some((x,i)=>x!==expressionLabels[i]))return null;
+ const item=expr.results?.[String(face.track_id)];
+ if(!item||!Number.isSafeInteger(item.frame_id)||item.frame_id>header.frame_id||!Number.isFinite(item.sensor_ns))return null;
+ const age=(header.sensor_ns-item.sensor_ns)/1e9;
+ if(!Number.isFinite(age)||age<0||age>2.5||!Array.isArray(item.scores)||item.scores.length!==expressionLabels.length||
+    item.scores.some(v=>!Number.isFinite(v)||v<0||v>1)||Math.abs(item.scores.reduce((a,b)=>a+b,0)-1)>.01)return null;
+ return {scores:item.scores,age};
+}
+function updateExpression(card,face,header){
+ card.exp.hidden=!status.expression_enabled;
+ if(card.exp.hidden)return;
+ const expr=status.expression,entry=expressionScoreFor(face,header,expr);
+ card.expBars.hidden=!entry;
+ if(!entry){
+  card.expTop.textContent="—";
+  card.expState.textContent=expr?.state==="error"?"Model unavailable · check Pi terminal":face.mesh_status!=="ok"?"Waiting for valid face mesh":"Waiting for recent expression sample";
+  return;
+ }
+ const scores=entry.scores,top=scores.indexOf(Math.max(...scores));
+ card.expTop.textContent=scores[top]>=.55?expressionLabels[top]:"Uncertain";
+ card.expState.textContent="Model scores · sample "+entry.age.toFixed(1)+" s ago";
+ for(let i=0;i<scores.length;i++){
+  const {row,fill,score}=card.expRows[i];
+  const v=Math.round(scores[i]*100);
+  row.dataset.top=String(i===top);fill.style.width=v+"%";score.textContent=v+"%";
+ }
+}
 function renderCards(header,force=false){
  const now=performance.now();
  if(!header?.analysis){clearFaceCards(header?"No matched face observations.":"Waiting for detected faces.");return}
@@ -365,6 +423,7 @@ function renderCards(header,force=false){
   card.val.textContent=fmt(a.motion_pct_eye_distance_s,"%/s");
   card.eye.textContent=fmt(a.eye_opening_pct,"%");
   card.mouth.textContent=fmt(a.mouth_opening_pct,"%");
+  updateExpression(card,f,header);
   if(card.visible){cropFace(card,f.box);graph(card,a.history,maximum)}
  }
  setText("faceCount",faces.length+" detected");$("facesEmpty").hidden=true;$("activityNote").hidden=false;
@@ -407,7 +466,7 @@ function rows(id,items){$(id).replaceChildren(...items.map(values=>{const tr=doc
 function diagnostics(){
  if(!$("diagnostics").open||!status.stages)return;
  const sys=status.system||{},a=status.analysis,counts=a?.mesh_counts;
- setText("config",[status.version,"AI "+status.ai,status.mesh_overlap?"Overlap "+status.mesh_workers+"T":null,status.detector_preprocess?status.detector_preprocess.toUpperCase():null,"Grid "+(status.face_grid??1),status.archive_enabled?"Archive on":"Archive off",a?.frame_id!=null?"Frame #"+a.frame_id:null].filter(Boolean).join(" · "));
+ setText("config",[status.version,"AI "+status.ai,status.mesh_overlap?"Overlap "+status.mesh_workers+"T":null,status.detector_preprocess?status.detector_preprocess.toUpperCase():null,"Grid "+(status.face_grid??1),status.archive_enabled?"Archive on":"Archive off",status.expression_enabled?"Expression experiment":null,a?.frame_id!=null?"Frame #"+a.frame_id:null].filter(Boolean).join(" · "));
  $("cores").replaceChildren(...Object.entries(sys.cpu_percent||{}).map(([core,v])=>{const x=document.createElement("span"),m=document.createElement("meter");m.min=0;m.max=100;m.value=v;x.textContent=core+" "+v+"%";x.append(m);return x}));
  rows("stages",Object.entries(status.stages).map(([name,v])=>[name,v.fps,v.fps_sustained,v.skipped,v.last_ms,v.age_s]));
  setText("meshInfo",counts?("Mesh: "+counts.accepted+" accepted / "+counts.attempted+" attempted / "+counts.detected+" detected · small "+counts.skipped_small+" · budget "+counts.skipped_budget+" · expired "+counts.skipped_expired+" · low presence "+counts.below_presence+(counts.ready_at_pose_end!=null?" · ready after pose "+counts.ready_at_pose_end+"/"+counts.attempted:"")+(counts.roi_details?.length?" · ROI "+counts.roi_details.map(r=>r.source.join("×")+" → "+r.square+"² / factor "+r.stage_factor).join(", "):"")):"");
