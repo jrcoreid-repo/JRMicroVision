@@ -1,3 +1,93 @@
+# JR-CORE MicroVision — Edge v0.6.0 (experimental)
+
+## Current release: paired desktop viewer, live drawn archive and independent OLED
+
+The sections below this release note describe historical versions; use the
+following commands for v0.6.0. Existing camera, Hailo models and driver stay
+unchanged. No participant datasets are written to the Pi microSD.
+
+### Pi
+
+Stop the previous engine first. Use the system Python.
+
+```bash
+cd ~/JRMicroVision-edge
+git fetch origin
+git switch edge-v0.6.0
+git pull --ff-only
+cd edge
+python3 main.py --ai mesh --mesh-overlap --mesh-workers 2 --cv-threads 1 \
+  --detector-preprocess yuv --expression-experiment --expression-fps 3 \
+  --recording-enabled --record-buffer-mib 128 --archive-fps 10 --oled mock
+```
+
+A fresh six-digit PIN (including leading zeroes) appears in the terminal.
+Pairing exchanges it for a random bearer token held by the local recorder.
+Five incorrect attempts per minute are allowed globally. Disconnect/re-pair
+after a Pi restart. HTTP is **not encrypted**: private directly connected
+Ethernet only; no port forwarding, no untrusted shared networks.
+One recorder lease at a time expires after 20 seconds without renewals.
+Archive encoding and event history are idle until the lease starts.
+Pi keeps its bounded RAM buffer, discards it on Stop/expiry, and does not
+write session data to disk. The archive rate defaults to 10 FPS in recorder
+mode; capture/preview/AI still target 15 FPS. This is intentionally sampled
+4K, not a complete 15 FPS raw sequence. CSV source skips include intentional
+sampling. Compare idle vs recording and try 12/15 archive FPS if needed.
+The optional --archive-jpeg-backend yuv needs simplejpeg and is experimental:
+check color/range and timing against OpenCV before adopting it.
+
+### Windows development and distribution
+
+For a development test, update the same branch on the laptop and run
+`py -3 recorder_service.py` inside edge. Enter the PIN in the UI, not the shell.
+The preview is 1280x720 and inference remains on the Pi. Recording settings
+are collapsed; consent is required on every Start. Five-minute rotation is
+the default. Data are written incrementally to laptop storage.
+
+Build the future standalone app **once** on Windows (developer machine):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build_windows.ps1
+```
+
+The script installs build dependencies into a local virtual environment and
+creates dist/JRMicroVision.exe. It does not need to be run by teachers.
+The bundled EXE uses pywebview/Edge WebView2, a loopback recorder and bundled
+Pillow/FFmpeg. Windows WebView2 Runtime must be present. Native Windows build,
+signing, installer, distribution licensing (including bundled FFmpeg), and
+low-end laptop performance are not yet validated. The build is a portable
+EXE prototype, not a signed installer. Closing while recording requests Stop
+and prevents closure until finalization finishes. Close again after completion.
+By default the archive goes to the user's JRMicroVision_Records directory.
+
+### What is saved
+
+- clean_4k.mkv: unannotated source JPEG archive (not sensor Bayer RAW).
+- preview_720p.mkv: unannotated preview archive.
+- display/part_NNNN/display_preview.mkv: actual 720p live video canvas and its
+  selected overlay layers composited by the viewer on the laptop, with frame
+  ID, sensor timestamp and gaps in frames.csv. No face cards/window chrome.
+  One JPEG upload in flight; no unbounded queue. Capture is best effort and
+  may skip when the window is hidden or the laptop slow; independent display
+  part clock and JPEG compression. Optional checkbox (default on).
+- CSV/JSONL event streams; optional offline MP4 (default off) and interval
+  face photos with separate consent. Visual-category scores are experimental,
+  not measures of internal emotion, engagement, or student performance.
+  Store consented data securely; configure access/retention before deployment.
+
+### OLED worker
+
+--oled off (default), mock (terminal), ssd1306 or sh1106. Independent
+process, one update per second; status, PIN, LAN IP, camera/AI FPS and CPU
+temperature, session activity. Assumes a 128x64 I2C display, bus 1, 0x3c.
+Hardware driver requires luma.oled and Pillow; do not enable hardware until
+the actual display type, wiring, voltage and I2C bus are verified. --oled-bus
+and --oled-address are configurable. A display initialization failure should
+not stop the inference engine. Mock and real hardware are different tests.
+
+---
+
+## Historical documentation
 # JR-CORE MicroVision — Edge v0.3.3
 
 Experimental Raspberry Pi 5 + Hailo-8 pipeline for the RIIM research instrument.
