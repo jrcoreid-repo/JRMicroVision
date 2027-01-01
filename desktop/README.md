@@ -1,11 +1,11 @@
-# JR-CORE MicroVision Desktop v0.1.2
+# JR-CORE MicroVision Desktop v0.1.3
 
 Native Qt operator console for the Raspberry Pi / Hailo jrcore-edgeAI v0.6.x protocol.
 Compact workspace update to the experimental native desktop, not a finished Windows release.
 No WebView2, Chromium, browser tabs, local web server, or AI model execution
 on the laptop. The existing browser dashboard remains available for debugging.
 
-## Compact workspace (v0.1.2)
+## Compact workspace (v0.1.3)
 
 - Wide windows use a resizable side-by-side live camera and face activity panel.
   Drag the splitter to choose a bigger camera or wider/auto-wrapping face grid.
@@ -24,8 +24,11 @@ on the laptop. The existing browser dashboard remains available for debugging.
 - The in-dashboard logo/title/version row has been removed. The supplied logo
   remains the window/taskbar/EXE icon. Connection, recording and power control
   share a compact toolbar. Camera and face panel behavior is unchanged.
-- No camera, Hailo, or recording-format changes. A larger painted viewport
-  may marginally change laptop CPU use; measure on the target Windows machine.
+- TX (amber) and RX (green) flash from actual HTTP request sends and response
+  headers received on this application's connection, including pairing and
+  recording. They do not measure physical Ethernet frames or unrelated traffic.
+- No camera/Hailo inference changes. The new recording profile drops all
+  720p video archives and removes the native display JPEG writer.
 
 ## Architecture
 
@@ -42,8 +45,8 @@ on the laptop. The existing browser dashboard remains available for debugging.
   current source-preview crops, per-track motion chart and expression bars.
   Temporary tracks and visual-category scores are experimental; do not use
   them to infer internal emotion, engagement or evaluate students.
-- Recorder: shared Edge recorder protocol, independent disk writer and bounded
-  latest-only native overlay JPEG writer. All dataset files are on the laptop.
+- Recorder: shared jrcore-edgeAI recorder protocol and independent bounded
+  source disk writer. All dataset files are on the laptop.
   A user must confirm recording consent; interval photos have separate consent.
   Default 5-minute segmentation. Stop freezes a server event cutoff, tries
   to drain buffered events for up to 15 seconds (plus bounded in-flight I/O),
@@ -54,7 +57,8 @@ on the laptop. The existing browser dashboard remains available for debugging.
 
 ## Raspberry Pi
 
-Safe Shutdown requires jrcore-edgeAI v0.6.1 on the Pi. Stop the old
+Safe Shutdown requires jrcore-edgeAI v0.6.1 or later. Update to v0.6.2
+for source-only recording without redundant preview traffic. Stop the old
 engine with Ctrl+C (finish any recording first), then update the **same**
 branch on both machines. The one-time root installer adds a fixed systemd
 poweroff helper and exact sudoers command for the non-root engine account;
@@ -65,10 +69,11 @@ compatible with v0.6.0, but Safe Shutdown is unavailable.
 ```bash
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.2
+git switch desktop-v0.1.3
 git pull --ff-only
 cd edge
-sudo bash install_safe_shutdown.sh
+# Only if not installed previously:
+# sudo bash install_safe_shutdown.sh
 python3 main.py --ai mesh --mesh-overlap --mesh-workers 2 --cv-threads 1 \
   --detector-preprocess yuv --expression-experiment --expression-fps 3 \
   --recording-enabled --record-buffer-mib 128 --archive-fps 10 --safe-shutdown
@@ -83,7 +88,7 @@ inactive, the 4K encoder should remain idle.
 ### Safe Shutdown
 
 The button is available only on a paired live connection to an opt-in
-v0.6.1 engine. It asks for explicit confirmation. If recording, Stop
+v0.6.1+ engine. It asks for explicit confirmation. If recording, Stop
 drains and finalizes all selected laptop outputs, and an error/recording
 warning cancels automatic poweroff. On the Pi, the authenticated endpoint
 accepts only the direct Ethernet operator (10.77.0.1), rejects active
@@ -110,7 +115,7 @@ Use PowerShell in the existing repository clone:
 ```powershell
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.2
+git switch desktop-v0.1.3
 git pull --ff-only
 cd desktop
 py -3 -m venv .venv-desktop
@@ -153,17 +158,32 @@ environment. Build dependencies should be pinned after Windows testing.
 
 ## Session files
 
-Default save path: ~/JRMicroVision_Records. Five-minute source segments
-contain unannotated clean_4k.mkv, preview_720p.mkv, original timestamp/offset
-indexes and event logs. The native drawn video is in display/part_NNNN/
-display_preview.mkv with its own frame ID/timestamp CSV. It includes the
-actual selected drawing layers, not the surrounding UI/cards. When the
-app is minimized, rendering is slower than capture, or its display writer is
-busy, some drawn frames can be skipped. The display segment clock differs
-from the source segment clock; align using exact sensor_ns and frame IDs.
-Counts and source skips are recorded, not a guaranteed complete 15 FPS
-sequence. CSV output and optional MP4/cropped face photos are exported after
-recording. JPEG media are not uncompressed sensor RAW.
+Default save path: ~/JRMicroVision_Records. New native-desktop sessions save:
+
+- part_NNNN/clean_4k.mkv (original clean JPEG frames, not Bayer RAW),
+  frames.csv (source IDs/timestamps/offsets) and events.jsonl.
+- data/ time-series CSVs, including poses, face boxes, compressed facial
+  landmarks, visual expression/motion and telemetry.
+- part_NNNN/rendered_1080p.mp4, if enabled (default checked if FFmpeg and
+  Pillow are available; after Stop, derived from the source and exact AI
+  metadata, not a recording of the live window).
+- face_samples/part_NNNN/*.jpg, index.csv and summary.json if separately
+  consented. Enable "Save face crop dataset" in the Start dialog; default
+  interval when enabled is 5 seconds. Crops are from exact matched source
+  frames, minimum short side 64 source pixels, maximum saved edge 512 pixels
+  without upscaling. Track IDs in the index are temporary session IDs,
+  not identities. Exports run after Stop before optional MP4 rendering.
+  The footer reports count and reason for zero crops; an empty summary
+  does not imply there were no people in the scene.
+
+No preview_720p.mkv, preview_frames.csv, rendered_720p.mp4 or native
+display_preview.mkv is created by this native desktop profile. Older
+sessions remain untouched. Live preview stays 720p. With edge-v0.6.2 the
+server omits preview events from the recorder lease; on v0.6.0/1 the desktop
+consumes and discards those events without writing preview files.
+Default rotation is 5 minutes. Archive sampling is nominally 10 fps
+independent of 15 fps capture/AI. All outputs stay on the laptop. Recording,
+face crops and optional annotated MP4 should be used only for consented research.
 
 ## Validation so far
 
@@ -191,8 +211,9 @@ Results vary with hardware and load; at 30 faces the 66.7 ms frame budget
 has little headroom. The 30-face bench is not a claim that the current Pi
 configuration performs 30 meshes per frame. Existing mesh budget remains.
 Mock HTTP integration exercised PIN pairing, native JPEG display, motion
-layer, storage, Stop drain, CSV and actual native composite output, with
-synthetic 720p inputs (not physical 4K or Hailo testing).
+layer, source-only storage, Stop drain, CSV and TX/RX counters with synthetic
+720p inputs (not physical 4K or Hailo testing). Synthetic exact-match face
+crop and legacy preview discard tests also pass.
 
 ## Next work
 
