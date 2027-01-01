@@ -39,6 +39,7 @@ class ConnectionResult:
     client: object | None
     error: str = ""
     safe_shutdown: bool = False
+    camera_controls: bool = False
 
 class PairAttempt:
     def __init__(self,url,pin,activity=None):
@@ -57,7 +58,7 @@ class PairAttempt:
                 w,h=info.get("preview_resolution",(0,0))
                 if not (0<w<=1920 and 0<h<=1080 and w*9==h*16):
                     raise ValueError("Unsupported preview geometry")
-            self.result.put(ConnectionResult(client,safe_shutdown=info.get("safe_shutdown") is True))
+            self.result.put(ConnectionResult(client,safe_shutdown=info.get("safe_shutdown") is True,camera_controls=info.get("camera_controls") is True))
         except HTTPError as exc:
             self.result.put(ConnectionResult(None,{401:"PIN incorrect",429:"Too many attempts; wait 60 seconds",503:"Start jrcore-edgeAI with --recording-enabled"}.get(exc.code,f"Pairing failed (HTTP {exc.code})")))
         except Exception as exc:
