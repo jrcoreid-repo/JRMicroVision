@@ -44,7 +44,7 @@ class Manager:
             try:self.client.pair(pin)
             except HTTPError as exc:
                 raise ValueError("Too many attempts; wait one minute" if exc.code==429 else "PIN rejected") from exc
-            except OSError as exc:raise ValueError("Pi unavailable; check Ethernet") from exc
+            except OSError as exc:raise ValueError("jrcore-edgeAI unavailable; check Ethernet") from exc
             self.state["paired"]=True
 
     def disconnect(self):
@@ -175,8 +175,8 @@ class Handler(BaseHTTPRequestHandler):
                     body=r.read(8*1024**2+1)
                     if len(body)>8*1024**2:raise ValueError("Preview packet too large")
                     return self.reply(r.status,body,r.headers.get("Content-Type","application/octet-stream"))
-            except HTTPError as exc:return self.obj(exc.code,dict(error="Edge request failed"))
-            except (OSError,ValueError):return self.obj(503,dict(error="Edge unavailable"))
+            except HTTPError as exc:return self.obj(exc.code,dict(error="jrcore-edgeAI request failed"))
+            except (OSError,ValueError):return self.obj(503,dict(error="jrcore-edgeAI unavailable"))
         except (BrokenPipeError,ConnectionResetError,TimeoutError):pass
     def do_POST(self):
         try:
