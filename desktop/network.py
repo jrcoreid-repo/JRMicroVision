@@ -110,8 +110,8 @@ class ShutdownAttempt:
                 return
             self.result.put(ShutdownResult(True,"Poweroff queued. Wait for jrcore-edgeAI to finish shutdown before unplugging."))
         except HTTPError as exc:
-            messages={401:"Pair again before requesting poweroff.",403:"Safe Shutdown requires direct Ethernet (10.77.0.1).",
-                      404:"Update jrcore-edgeAI to enable Safe Shutdown.",409:"Poweroff refused: active recorder or shutdown already pending.",
+            messages={401:"Pair again before requesting poweroff.",403:"jrcore-edgeAI Shutdown requires direct Ethernet (10.77.0.1).",
+                      404:"Update jrcore-edgeAI to enable device shutdown.",409:"Poweroff refused: active recorder or shutdown already pending.",
                       503:"Poweroff helper unavailable. Check the jrcore-edgeAI installation."}
             self.result.put(ShutdownResult(False,messages.get(exc.code,"Poweroff status unknown. Check jrcore-edgeAI before restarting."),exc.code not in messages))
         except Exception:
