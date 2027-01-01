@@ -1,6 +1,9 @@
 """Bounded, allowlisted camera controls; only the capture process owns Picamera2."""
 import json
 import math
+import os
+from pathlib import Path
+import tempfile
 import time
 from shared import encode_json
 
@@ -122,31 +125,97 @@ def observed(metadata,frame_id,sensor_ns):
     if isinstance(gains,(tuple,list)) and len(gains)==2 and all(number(v) for v in gains):out["ColourGains"]=list(gains)
     return out
 
+PROFILE_SCHEMA=1
+DEFAULT_PROFILE=Path.home()/".config/jrcore-edgeai/camera.json"
+
+class CameraProfile:
+    """Device-local calibration only; explicit writes, never frame or participant data."""
+    def __init__(self,path,context,caps):
+        self.path=Path(path).expanduser();self.context=context;self.caps=caps
+    def load(self):
+        try:
+            with self.path.open("rb") as f:data=f.read(16385)
+        except FileNotFoundError:return None
+        if len(data)>16384:raise ValueError("Profile too large")
+        obj=json.loads(data)
+        if not isinstance(obj,dict) or obj.get("schema")!=PROFILE_SCHEMA or obj.get("context")!=self.context:
+            raise ValueError("Profile does not match camera or capture mode")
+        return validate(self.caps,obj.get("settings"))
+    def save(self,settings):
+        settings=validate(self.caps,settings)
+        payload=encode_json(dict(schema=PROFILE_SCHEMA,context=self.context,settings=settings))
+        self.path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+        # Same-directory atomic replace. A failed write never truncates the prior profile.
+        fd,name=tempfile.mkstemp(prefix=".camera-",dir=self.path.parent)
+        try:
+            with os.fdopen(fd,"wb") as f:
+                f.write(payload);f.flush();os.fsync(f.fileno())
+            os.replace(name,self.path)
+        finally:
+            try:os.unlink(name)
+            except FileNotFoundError:pass
+    def clear(self):
+        self.path.unlink(missing_ok=True)
+
+def parse_command(caps,obj):
+    if not isinstance(obj,dict):raise ValueError("Invalid camera command")
+    action=obj.get("action","apply")
+    if action not in ("apply","save","restore"):raise ValueError("Unknown camera action")
+    if action=="restore":
+        if set(obj)!={"action"}:raise ValueError("Restore takes no settings")
+        return action,defaults(caps)
+    if set(obj)-{"action","settings"}:raise ValueError("Unknown camera command field")
+    return action,validate(caps,obj.get("settings"))
+
 class CameraRuntime:
-    """Owns camera state; at most one pending command; ack means submitted to driver."""
-    def __init__(self,commands,state,caps,apply,mock=False,flicker_enums=None):
+    """Owns camera state; ack means submitted to driver, not exposure settled."""
+    def __init__(self,commands,state,caps,apply,mock=False,flicker_enums=None,profile=None):
         self.commands=commands;self.state=state;self.caps=caps;self.settings=defaults(caps)
         self.apply=apply;self.mock=mock;self.flicker_enums=flicker_enums
+        self.profile=profile;self.saved=None;self.profile_warning="";self.profile_loaded=False
         self.ack=0;self.revision=0;self.error="";self.seq=0;self.last_write=0.;self.actual={}
+        if profile is not None:
+            try:
+                saved=profile.load()
+                if saved is not None:
+                    self.apply(native_controls(saved,self.flicker_enums))
+                    self.saved=self.settings=saved;self.profile_loaded=True
+                    print("Camera startup profile loaded.",flush=True)
+            except Exception as exc:
+                self.profile_warning=("Startup profile ignored: "+str(exc))[:200]
+                print(self.profile_warning,flush=True)
         self.publish(force=True)
     def poll(self):
+        if self.commands is None:return
         item=self.commands.get(self.ack)
         if item is None:return
         ident,_,data=item
         try:
-            settings=validate(self.caps,json.loads(data))
+            obj=json.loads(data)
+            # Legacy in-process command format, retained for existing clients/tests.
+            if isinstance(obj,dict) and set(obj)==set(self.caps):obj={"settings":obj}
+            action,settings=parse_command(self.caps,obj)
+            if action!="apply" and self.profile is None:raise ValueError("Startup profile unavailable")
             self.apply(native_controls(settings,self.flicker_enums))
             self.settings=settings;self.revision+=1;self.error=""
+            if action=="save":
+                self.profile.save(settings);self.saved=settings;self.profile_warning=""
+            elif action=="restore":
+                self.profile.clear();self.saved=None;self.profile_warning="";self.profile_loaded=False
         except Exception as exc:self.error=str(exc)[:200]
         self.ack=ident
         self.publish(force=True)
     def publish(self,metadata=None,frame_id=0,sensor_ns=0,force=False):
+        if self.state is None:return
         now=time.monotonic()
         if not force and now-self.last_write<.5:return
         if metadata is not None:self.actual=observed(metadata,frame_id,sensor_ns)
         self.seq+=1;self.last_write=now
         self.state.put(self.seq,time.monotonic_ns(),encode_json(dict(capabilities=self.caps,settings=self.settings,
-             actual=self.actual,ack_id=self.ack,revision=self.revision,error=self.error,mock=self.mock)))
+             actual=self.actual,ack_id=self.ack,revision=self.revision,error=self.error,mock=self.mock,
+             profile_supported=self.profile is not None,profile_saved=self.saved is not None,
+             profile_matches=self.saved is not None and self.saved==self.settings,
+             profile_loaded=self.profile_loaded,profile_warning=self.profile_warning)))
 
 def read_state(slot):
     item=slot.get(0) if slot is not None else None
