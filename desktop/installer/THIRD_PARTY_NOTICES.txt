@@ -1,0 +1,23 @@
+JR-CORE MicroVision - third-party components
+
+This package includes independently developed third-party software.
+See third_party/ for the build's exact package versions, available license
+texts from installed distributions, and FFmpeg version/build/license output.
+
+Python: https://www.python.org/downloads/source/
+PySide6 / Qt for Python: https://doc.qt.io/qtforpython-6/licenses.html
+Qt source releases: https://download.qt.io/official_releases/
+PyInstaller: https://github.com/pyinstaller/pyinstaller
+Pillow: https://github.com/python-pillow/Pillow
+psutil: https://github.com/giampaolo/psutil
+imageio-ffmpeg: https://github.com/imageio/imageio-ffmpeg
+FFmpeg source/releases: https://ffmpeg.org/download.html
+FFmpeg licensing: https://ffmpeg.org/legal.html
+
+The Qt libraries are distributed separately from the application executable.
+Nothing in this package restricts rights granted by third-party licenses,
+including replacement of applicable dynamically linked libraries.
+Contact jrcore.service@gmail.com for third-party source or license questions.
+
+Beta deployment: verify the applicable redistribution obligations for the
+exact bundled builds before wider distribution.
