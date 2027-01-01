@@ -1,11 +1,11 @@
-# JR-CORE MicroVision Desktop v0.1.3
+# JR-CORE MicroVision Desktop v0.1.4
 
 Native Qt operator console for the Raspberry Pi / Hailo jrcore-edgeAI v0.6.x protocol.
 Compact workspace update to the experimental native desktop, not a finished Windows release.
 No WebView2, Chromium, browser tabs, local web server, or AI model execution
 on the laptop. The existing browser dashboard remains available for debugging.
 
-## Compact workspace (v0.1.3)
+## Compact workspace (v0.1.4)
 
 - Wide windows use a resizable side-by-side live camera and face activity panel.
   Drag the splitter to choose a bigger camera or wider/auto-wrapping face grid.
@@ -53,12 +53,13 @@ on the laptop. The existing browser dashboard remains available for debugging.
   then finalizes; warnings are retained in session.json. No unbounded queues.
 - Local metrics: actual presented-frame rate, compositor P95, process CPU
   normalized by host logical CPU count, and process RAM RSS (psutil).
-  Pi capture/AI, temperature and RAM remain separate.
+  jrcore-edgeAI capture/AI, temperature and RAM remain separate.
 
 ## Raspberry Pi
 
 Safe Shutdown requires jrcore-edgeAI v0.6.1 or later. Update to v0.6.2
-for source-only recording without redundant preview traffic. Stop the old
+for source-only recording without redundant preview traffic. Update to
+v0.6.3 for live camera controls. Stop the old
 engine with Ctrl+C (finish any recording first), then update the **same**
 branch on both machines. The one-time root installer adds a fixed systemd
 poweroff helper and exact sudoers command for the non-root engine account;
@@ -69,7 +70,7 @@ compatible with v0.6.0, but Safe Shutdown is unavailable.
 ```bash
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.3
+git switch desktop-v0.1.4
 git pull --ff-only
 cd edge
 # Only if not installed previously:
@@ -84,6 +85,43 @@ Copy the six-digit PIN from the terminal for this development test.
 The Pi's raw archive is an unannotated 4K JPEG-derived stream, sampled at 10
 FPS by default; capture and AI remain targeted at 15 FPS. With recording
 inactive, the 4K encoder should remain idle.
+
+### Camera settings (v0.1.4)
+
+Pair normally and click Camera settings next to the live camera toolbar.
+The dialog reads supported control ranges from the configured camera, not
+hard-coded model specifications. Only the capture process calls Picamera2
+set_controls; settings are sent as one allowlisted, authenticated request
+when Apply is pressed. The stream and AI pipeline stay running; changes are
+applied to the source, not a desktop-only colour filter. Unsupported controls
+are hidden. Driver acceptance is acknowledged, and exposure/gain/colour
+temperature readouts report sampled camera metadata, not guaranteed exact
+effect of a control on the very next frame.
+
+- Auto exposure, manual shutter (ms) and analogue gain (when supported).
+- EV compensation in auto mode; optional 50/60 Hz anti-flicker in auto mode.
+- Auto white balance or manual red/blue gains (when supported).
+- Brightness, contrast, saturation and sharpness.
+- Auto/defaults stages the camera's reported default settings; Apply sends
+  them. Settings are volatile for the current engine run, not saved across boot.
+- Manual shutter is bounded by both the camera control range and the fixed
+  frame period minus 1 ms, so frame-duration configuration is never changed.
+  Not every requested exposure is attainable; inspect actual metadata.
+- Lens focus and aperture remain physical/manual on the HQ camera.
+  Zoom/crop, sensor mode and resolution are intentionally not exposed.
+- Camera edits are blocked while a recording lease is active, and recording
+  and Safe Shutdown are blocked while a camera command is pending.
+  Wait for exposure and colour to settle before starting a session.
+- Initial settings and sampled measured metadata are retained in session.json,
+  telemetry events and data/camera_controls.csv, with observed source frame
+  ID and sensor timestamp. Requested values for auto-managed fields are UI
+  defaults/staged manual values, not measured values. Auto exposure/WB may
+  continue changing during recording; use manual mode if stable observations
+  are needed for a research protocol.
+
+Mock tests drive the same HTTP endpoint and native dialog; IMX477 physical
+controls (including anti-flicker availability), image quality and sustained
+frame rate still require acceptance testing.
 
 ### Safe Shutdown
 
@@ -115,7 +153,7 @@ Use PowerShell in the existing repository clone:
 ```powershell
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.3
+git switch desktop-v0.1.4
 git pull --ff-only
 cd desktop
 py -3 -m venv .venv-desktop
@@ -163,7 +201,7 @@ Default save path: ~/JRMicroVision_Records. New native-desktop sessions save:
 - part_NNNN/clean_4k.mkv (original clean JPEG frames, not Bayer RAW),
   frames.csv (source IDs/timestamps/offsets) and events.jsonl.
 - data/ time-series CSVs, including poses, face boxes, compressed facial
-  landmarks, visual expression/motion and telemetry.
+  landmarks, visual expression/motion, telemetry and sampled camera controls.
 - part_NNNN/rendered_1080p.mp4, if enabled (default checked if FFmpeg and
   Pillow are available; after Stop, derived from the source and exact AI
   metadata, not a recording of the live window).
