@@ -5,9 +5,11 @@ from pathlib import Path
 from threading import Condition, BoundedSemaphore, Thread
 from urllib.parse import urlsplit, parse_qs
 import json
+import hmac
 import struct
 import time
 from shared import encode_json
+from record_protocol import RecordHistory,event_header
 
 
 def cpu_ticks():
@@ -107,6 +109,7 @@ class BoundedHTTP(ThreadingHTTPServer):
 
 def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
     cache=Cache()
+    history=RecordHistory(cfg.record_buffer_mib*1024*1024) if cfg.recording_enabled else None
     page=Path(__file__).with_name("viewer.html").read_bytes()
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -125,6 +128,49 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
             except (BrokenPipeError,ConnectionResetError,TimeoutError): pass
         def route(self):
             uri=urlsplit(self.path)
+            if uri.path.startswith("/record/") or (history is not None and uri.path=="/archive"):
+                if history is None: return self.respond(503,b"recorder disabled","text/plain")
+                token=self.headers.get("Authorization","")
+                if not hmac.compare_digest(token.encode(),("Bearer "+cfg.record_token).encode()):
+                    return self.respond(401,b"recorder token required","text/plain")
+                if uri.path=="/record/info":
+                    with cache.cv:
+                        data=encode_json(dict(**history.snapshot(),resolution=[cfg.width,cfg.height],
+                            fps=cfg.fps,quality=cfg.quality,ai=cfg.ai,expression_enabled=cfg.expression_experiment,
+                            preview_frame=cache.latest[0] if cache.latest else 0,
+                            mesh_max_faces=cfg.mesh_max_faces,detector_preprocess=cfg.detector_preprocess,
+                            config={k:getattr(cfg,k) for k in ("fps","ai_fps","ai_pacing","face_grid",
+                                "face_threshold","pose_threshold","mesh_preprocess","mesh_presence","mesh_min_px",
+                                "mesh_margin","mesh_overlap","mesh_workers","main_ring","expression_fps",
+                                "expression_min_px","expression_score_mode","motion_fps","motion_threshold","cv_threads")},
+                            models={k:Path(getattr(cfg,k+"_model")).name for k in ("pose","face","mesh","expression")},
+                            version="edge-v0.5.0",mock=cfg.mock))
+                    return self.respond(200,data,"application/json")
+                if uri.path=="/record/next":
+                    query=parse_qs(uri.query)
+                    try: cursor=int(query.get("after",["-1"])[0])
+                    except ValueError: return self.respond(400,b"bad cursor","text/plain")
+                    if cursor<0 or query.get("run",[""])[0]!=history.run_id:
+                        return self.respond(409,b"recorder run/cursor mismatch","text/plain")
+                    with cache.cv:
+                        future=cursor>history.latest
+                        deadline=time.monotonic()+1
+                        event=history.after(cursor)
+                        while not future and not event and not stop.is_set() and time.monotonic()<deadline:
+                            cache.cv.wait(max(0,deadline-time.monotonic()))
+                            event=history.after(cursor)
+                    if future: return self.respond(409,b"cursor ahead","text/plain")
+                    if event is None: return self.respond(204)
+                    hdr,payload=event
+                    prefix=event_header(hdr)
+                    self.send_response(200)
+                    self.send_header("Content-Type","application/octet-stream")
+                    self.send_header("Cache-Control","no-store")
+                    self.send_header("Content-Length",str(len(prefix)+len(payload)))
+                    self.end_headers()
+                    self.wfile.write(prefix);self.wfile.write(payload)
+                    return
+                if uri.path!="/archive": return self.respond(404,b"not found","text/plain")
             if uri.path=="/": return self.respond(200,page,"text/html; charset=utf-8")
             if uri.path=="/status":
                 with cache.cv: data=encode_json(cache.status)
@@ -159,7 +205,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
     thread.start()
     last=[0]*4; last_status=0.; last_stats={}; previous_cpu=cpu_ticks()
     cpu_history=deque(maxlen=30)
-    expr_latest=None;expr_last=0
+    expr_latest=None;expr_last=0;status_seq=0
     stage_history=deque(maxlen=31)
     try:
         while not stop.is_set():
@@ -173,11 +219,19 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
                         elif i==1: cache.archive=item
                         elif i==2: cache.add_result(item)
                         else: cache.motion=json.loads(item[2])
+                        if history is not None and i:
+                            history.publish(("preview","video","analysis","motion")[i],item[0],item[1],item[2])
+                if history is not None and expression is not None:
+                    expr=expression.get(expr_last)
+                    if expr is not None:
+                        expr_last=expr[0];expr_latest=json.loads(expr[2])
+                        history.publish("expression",expr[0],expr[1],expr[2])
+                        cache.cv.notify_all()
                 if any(items): cache.cv.notify_all()
             health.update(elapsed=time.monotonic()-start)
             now=time.monotonic()
             if now-last_status>=1:
-                if expression is not None:
+                if expression is not None and history is None:
                     expr=expression.get(expr_last)
                     if expr is not None:
                         expr_last=expr[0];expr_latest=json.loads(expr[2])
@@ -200,10 +254,19 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
                     system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
                     system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.4.4",expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
+                    cache.status=dict(version="edge-v0.5.0",recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
                         stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
                         analysis=cache.analysis_summary)
+                    if history is not None:
+                        status_seq+=1
+                        # Keep model samples in their own event stream, no repeated score snapshots.
+                        record_status=dict(cache.status)
+                        if expr_latest is not None:
+                            record_status["expression"]={k:v for k,v in expr_latest.items() if k!="results"}
+                        record_status["record_buffer"]=history.snapshot()
+                        history.publish("telemetry",status_seq,None,encode_json(record_status))
+                        cache.cv.notify_all()
                 last_status=now; last_stats=snap
             stop.wait(.005)
     finally:
