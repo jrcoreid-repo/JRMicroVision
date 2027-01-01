@@ -20,8 +20,11 @@ class ShutdownTests(unittest.TestCase):
         self.w.shutdown_job=None;self.w.shutdown_waiting=False;self.w.recorder=None
         self.w.close()
     def test_confirm_cancel_does_not_send(self):
-        with patch.object(QtWidgets.QMessageBox,"question",return_value=QtWidgets.QMessageBox.No),patch("app.ShutdownAttempt") as attempt:
+        with patch.object(QtWidgets.QMessageBox,"question",return_value=QtWidgets.QMessageBox.No) as confirm,patch("app.ShutdownAttempt") as attempt:
             self.w.request_shutdown();attempt.assert_not_called()
+            message=confirm.call_args.args[2]
+            self.assertIn("does not shut down jrcore-edgeAI.",message)
+            self.assertNotRegex(message,r"(?i)\b(?:pi|raspberry pi|edge)\b(?!AI)")
             self.assertFalse(self.w.shutdown_waiting)
     def test_finalize_before_request(self):
         r=Mock();r.thread.is_alive.return_value=True
