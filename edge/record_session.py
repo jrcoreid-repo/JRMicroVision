@@ -248,10 +248,28 @@ def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,inf
     mp=folder/"session.json";atomic_json(mp,manifest)
     first_clock=None;bucket=None;seg=None;last_clock=None;last_check=0
     failed_at=None;last_receive=time.monotonic()
-    progress(dict(state="recording",session_id=session_id,folder=str(folder),frames=0,parts=0,bytes=0,history_missing=0))
+    progress(dict(state="recording",session_id=session_id,folder=str(folder),frames=0,parts=0,bytes=0,history_missing=0,start_frame_floor=frame_floor))
+    drain=bool(outputs.get("drain_on_stop",False));cutoff=None;drain_deadline=None
     try:
-        while not stop.is_set():
+        while True:
             now=time.monotonic()
+            if stop.is_set():
+                if not drain:break
+                if cutoff is None:
+                    # Freeze the event cursor at Stop; writer catches up, not an
+                    # endlessly growing stream. Nothing waits in the UI thread.
+                    try:
+                        tail=client.info()
+                        if tail["run_id"]!=info["run_id"]:raise ValueError("Source restarted before stop")
+                        cutoff=max(cursor,int(tail["latest"]))
+                        manifest["stop_event_cutoff"]=cutoff
+                        drain_deadline=time.monotonic()+15
+                    except (OSError,ValueError,KeyError,TypeError):
+                        manifest["stop_tail"]="cutoff_unavailable";break
+                if cursor>=cutoff:
+                    manifest["stop_tail"]="drained";break
+                if now>=drain_deadline:
+                    manifest["stop_tail"]="deadline";break
             if now-last_check>=1:
                 if shutil.disk_usage(folder).free<min_free_bytes:
                     manifest["stop_reason"]="disk_reserve";break
@@ -264,13 +282,19 @@ def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,inf
                 failed_at=failed_at or time.monotonic()
                 if time.monotonic()-failed_at>15:raise
                 progress(dict(state="reconnecting",message="Retrying from last saved event"))
-                stop.wait(.25);continue
-            if stop.is_set():break
+                (time.sleep(.25) if stop.is_set() else stop.wait(.25));continue
+            if stop.is_set() and not drain:break
             if item is None:
                 if time.monotonic()-last_receive>15:raise TimeoutError("No recording events for 15 seconds")
                 continue
             last_receive=time.monotonic();hdr,payload=item
             if hdr["run_id"]!=info["run_id"] or hdr["event_id"]<=cursor:raise ValueError("run/event ID mismatch")
+            if cutoff is not None and hdr["event_id"]>cutoff:
+                # Retained suffix begins after cutoff; all missing tail events
+                # are accounted for without copying events from after Stop.
+                manifest["history_missing"]+=max(0,cutoff-cursor)
+                if seg is not None and cutoff>cursor:seg.gap(cursor+1,cutoff)
+                manifest["stop_tail"]="evicted";cursor=cutoff;break
             clock=hdr["published_monotonic_ns"]
             if last_clock is not None and clock<last_clock:raise ValueError("publication clock reset")
             last_clock=clock
@@ -305,6 +329,7 @@ def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,inf
         if seg is not None:
             manifest["parts"].append(seg.close());seg=None
         manifest["state"]="complete"
+        manifest["last_event_cursor"]=cursor
         manifest.setdefault("stop_reason","requested")
     except Exception as exc:
         if seg is not None:
