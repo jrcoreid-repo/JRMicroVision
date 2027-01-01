@@ -94,7 +94,7 @@ def generate_report(session,result_root,progress=None):
     step=max(1,math.ceil(duration/360))
     timeline=Timeline(start,end,manifest.get('source',{}).get('archive_fps') or manifest.get('source',{}).get('fps') or 15)
     obs=Series(start,step);motion=Series(start,step);hardware=Series(None,step);stages=Series(None,step);latency=Series(start,step)
-    tracks={};summary=defaultdict(lambda:{"face_samples":0,"activity_samples":0,"expression_samples":0})
+    tracks={};head_tracks={};summary=defaultdict(lambda:{"face_samples":0,"activity_samples":0,"expression_samples":0,"head_pose_samples":0})
     def track(k):
         if k not in tracks:tracks[k]=(Series(start,step),Series(start,step))
         return tracks[k]
@@ -115,6 +115,12 @@ def generate_report(session,result_root,progress=None):
         if k:
             summary[k]["expression_samples"]+=1
             track(k)[1].add(timestamp(r.get("sensor_ns")),{a:r.get(a) for a in LABELS})
+    for r in rows(data/"head_pose.csv"):
+        k=r.get("track_id")
+        if k and r.get("status")=="ok":
+            summary[k]["head_pose_samples"]+=1
+            if k not in head_tracks:head_tracks[k]=Series(start,step)
+            head_tracks[k].add(timestamp(r.get("sensor_ns")),{a:r.get(a.lower()+"_deg") for a in ("Pitch","Yaw","Roll")})
     for r in rows(data/"telemetry.csv"):
         ts=timestamp(r.get("published_monotonic_ns"))
         vals={"CPU":r.get("cpu_avg_30_samples"),"Temperature":r.get("temperature_c"),**{f"CPU {i}":r.get(f"cpu{i}") for i in range(4)}}
@@ -168,13 +174,13 @@ def generate_report(session,result_root,progress=None):
     blocks.append('<img src="charts/spatial_motion.svg" alt="Mean spatial motion">')
     tracks_html=[]
     with (temp/"track_summary.csv").open("x",encoding="utf-8",newline="") as f:
-        writer=csv.writer(f);writer.writerow(["temporary_track_id","face_observations","activity_samples","expression_samples"])
+        writer=csv.writer(f);writer.writerow(["temporary_track_id","face_observations","activity_samples","expression_samples","head_pose_samples"])
         for i,k in enumerate(sorted(summary),1):
             s=summary[k];writer.writerow([k,*s.values()])
             a,b=track(k)
             tracks_html.append(f'<details><summary>Track {esc(k)} · {s["face_samples"]:,} face observations</summary><div class="grid">'+
                 make(f"track_{i:04d}_activity",f"Track {k} · facial geometry",a,["Motion","Eye opening","Mouth opening"],"mixed % / %/s")+
-                make(f"track_{i:04d}_expression",f"Track {k} · experimental scores",b,list(LABELS),"model score",COLORS)+"</div></details>")
+                make(f"track_{i:04d}_expression",f"Track {k} · experimental scores",b,list(LABELS),"model score",COLORS)+(make(f"track_{i:04d}_head_pose",f"Track {k} · estimated head orientation",head_tracks[k],["Pitch","Yaw","Roll"],"degrees") if k in head_tracks else "")+"</div></details>")
     say("Preparing minute heatmaps and audio timeline")
     minute_stats,minute_html=timeline.finish(session,manifest,temp,progress)
     audio=minute_stats["audio_segments"]
@@ -188,7 +194,7 @@ def generate_report(session,result_root,progress=None):
 <h1>JR-CORE MicroVision · Session report</h1><p>{esc(stats["session_id"])} · offline analysis of saved observations</p>
 <div class="stats"><div>Source frames<b>{frames:,}</b></div><div>Source span<b>{duration/60:.2f} min</b></div><div>Segments<b>{stats["segments"]}</b></div><div>Temporary track IDs<b>{len(summary)}</b></div><div>Missing events<b>{stats["missing_history_events"]}</b></div><div>Audio sidecars<b>{len(audio)}</b></div></div>
 <p><a href="../../data/">Full CSV dataset</a> · <a href="track_summary.csv">Track summary CSV</a> · <a href="summary.json">Session summary JSON</a> · <a href="../rendered/">Annotated video folder</a></p>
-<p>Plots average saved samples in {step}s bins; missing values are not zeros. Visual timelines use the source sensor clock; system telemetry and stages each use their own first published timestamp as zero. Track IDs are temporary observations, not unique people. Expression scores are experimental visual model outputs, not a measurement of internal emotions, attention or performance.</p>
+<p>Plots average saved samples in {step}s bins; missing values are not zeros. Visual timelines use the source sensor clock; system telemetry and stages each use their own first published timestamp as zero. Head orientation is camera-relative and approximate unless a matching calibration was loaded; generic face geometry remains an estimate. It is not gaze or attention. Track IDs are temporary observations, not unique people. Expression scores are experimental visual model outputs, not a measurement of internal emotions, attention or performance.</p>
 {minute_html}<h2>Session overview</h2><div class="grid">{''.join(blocks)}</div><h2>Per-track observations</h2>{''.join(tracks_html) or '<p>No tracked faces recorded.</p>'}<h2>Original video</h2><ul>{source_links}</ul></html>"""
     (temp/"index.html").write_text(page,encoding="utf-8")
     backup=None
