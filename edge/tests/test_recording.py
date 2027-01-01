@@ -73,8 +73,11 @@ class RecordingTests(unittest.TestCase):
               item(8,"telemetry",2,None,base+2,{"system":{"ethernet":{"available":False}}})]
         with tempfile.TemporaryDirectory() as d:
             folder=record(FakeClient(stop,rows),Path(d),5,stop,lambda s:None,0)
-            with (export_csv(folder)/"telemetry.csv").open() as f:
+            updates=[]
+            with (export_csv(folder,progress=updates.append)/"telemetry.csv").open() as f:
                 csv_rows=list(csv.DictReader(f))
+            self.assertTrue(any("reading metadata" in x for x in updates))
+            self.assertEqual(updates[-1],"Finalizing CSV files")
             self.assertEqual(len(csv_rows),2)
             self.assertEqual([csv_rows[0][k] for k in ("ethernet_rx_bps","ethernet_tx_bps","ethernet_total_bps")],
                              ["250000","18000000","18250000"])
@@ -158,7 +161,8 @@ class PreviewAndPhotoTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"not explicitly consented"):export_face_samples(path)
             self.assertFalse((path/"face_samples").exists())
             (path/"session.json").write_text(json.dumps(m))
-            result=export_face_samples(path);self.assertEqual(result["samples"],2)
+            updates=[];result=export_face_samples(path,progress=updates.append);self.assertEqual(result["samples"],2)
+            self.assertIn("2 crops saved",updates[-1])
             with (path/"face_samples"/"index.csv").open() as f:photos=list(csv.DictReader(f))
             self.assertEqual([int(r["frame_id"]) for r in photos],[11,14])
             self.assertEqual([r["track_id"] for r in photos],["4","4"])
@@ -168,7 +172,8 @@ class PreviewAndPhotoTests(unittest.TestCase):
             self.assertEqual(export_face_samples(path),result)
             # Optional real decoder/encoder available in the development harness.
             if shutil.which("ffmpeg") and shutil.which("ffprobe"):
-                rendered=render_session(path,"preview");self.assertEqual(len(rendered),2)
+                updates=[];rendered=render_session(path,"preview",progress=updates.append);self.assertEqual(len(rendered),2)
+                self.assertTrue(any("encoding H.264 MP4" in x for x in updates))
                 for name in rendered:
                     result=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=codec_name,width,height","-of","json",str(path/name)]))
                     self.assertEqual(result["streams"][0]["codec_name"],"h264")
