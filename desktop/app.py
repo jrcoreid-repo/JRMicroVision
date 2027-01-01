@@ -11,13 +11,13 @@ import time
 EDGE=Path(__file__).resolve().parents[1]/"edge"
 if EDGE.is_dir():sys.path.insert(0,str(EDGE))
 from qt_compat import QtCore as C, QtGui as G, QtWidgets as W, Qt, BINDING, run_app, run_dialog
-from network import PairAttempt, Receiver
+from network import PairAttempt, Receiver, ShutdownAttempt
 from render import RenderWorker, Layers
 from recording import Recorder, Options, ACTIVE, find_ffmpeg
 from widgets import VideoWidget, FacesWidget, fmt
 import brand
 
-VERSION="0.1.1"
+VERSION="0.1.2"
 
 STYLE="""
 QWidget { font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 13px; color: #182a30; }
@@ -129,10 +129,11 @@ class RecordingDialog(W.QDialog):
 
 class Window(W.QMainWindow):
     def __init__(self,url,root):
-        super().__init__();self.setWindowTitle("JR-CORE MicroVision");self.resize(1360,820);self.setMinimumSize(820,580)
+        super().__init__();self.setWindowTitle("JR-CORE MicroVision v"+VERSION);self.resize(1360,820);self.setMinimumSize(820,580)
         self.root=root;self.client=None;self.pair_job=None;self.receiver=None;self.renderer=None;self.recorder=None
         self.last_render_seq=-1;self.last_painted=None;self.frame=None;self.status={};self.cards_at=0.
         self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None
+        self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None
         self.presented=deque(maxlen=120);self.render_times=deque(maxlen=120);self.closing=False
         self.cpu_clock=(time.monotonic(),time.process_time())
         try:
@@ -142,36 +143,35 @@ class Window(W.QMainWindow):
         content=W.QWidget();content.setObjectName("content")
         self.setCentralWidget(content);self.content=content
         body=W.QVBoxLayout(content);body.setContentsMargins(12,9,12,6);body.setSpacing(7)
-        # Brand, connection and session controls. No decorative empty panels.
-        self.header_grid=W.QGridLayout();self.header_grid.setContentsMargins(0,0,0,0);self.header_grid.setSpacing(6)
-        self.header_grid.setColumnStretch(0,0);self.header_grid.setColumnStretch(1,1);self.header_mode=None
-        self.header_brand=W.QWidget();head=W.QHBoxLayout(self.header_brand);head.setContentsMargins(0,0,0,0);head.setSpacing(8)
-        self.brand_pixmap=brand.pixmap()
+        # The brand remains the native window/taskbar icon, not a dashboard row.
         self.setWindowIcon(brand.app_icon())
-        self.logo=label("");self.logo.setPixmap(self.brand_pixmap.scaled(44,36,Qt.KeepAspectRatio,Qt.SmoothTransformation))
-        self.logo.setToolTip("JR-CORE logo");head.addWidget(self.logo)
-        name=W.QHBoxLayout();name.setSpacing(8)
-        name.addWidget(label("JR-CORE MicroVision","title"));name.addWidget(label("v"+VERSION,"muted"))
-        head.addLayout(name);head.addStretch();self.connection=label("DISCONNECTED");head.addWidget(self.connection)
-        self.device_hint=label("","muted");self.device_hint.hide();head.addWidget(self.device_hint)
-        self.header_grid.addWidget(self.header_brand,0,0,1,2);body.addLayout(self.header_grid)
-        # Compact session toolbar; hide credentials after a successful pairing.
-        panel=surface();self.header_controls=panel;bar=W.QHBoxLayout(panel);bar.setContentsMargins(8,5,8,5);bar.setSpacing(6)
-        self.address=W.QLineEdit(url);self.address.setPlaceholderText("Edge address");self.address.setFixedWidth(205)
+        panel=surface();self.header_controls=panel
+        self.header_grid=W.QGridLayout(panel);self.header_grid.setContentsMargins(8,5,8,5);self.header_grid.setSpacing(6)
+        self.header_grid.setColumnStretch(0,0);self.header_grid.setColumnStretch(1,1);self.header_mode=None
+        self.connection_group=W.QWidget();bar=W.QHBoxLayout(self.connection_group)
+        bar.setContentsMargins(0,0,0,0);bar.setSpacing(6)
+        self.connection=label("DISCONNECTED");bar.addWidget(self.connection)
+        self.address=W.QLineEdit(url);self.address.setPlaceholderText("jrcore-edgeAI address");self.address.setFixedWidth(205)
         self.pin=W.QLineEdit();self.pin.setEchoMode(W.QLineEdit.Password);self.pin.setMaxLength(6)
         self.pin.setPlaceholderText("6-digit PIN");self.pin.setFixedWidth(104);self.pin.setValidator(G.QRegularExpressionValidator(C.QRegularExpression("[0-9]{6}"),self.pin))
         self.connect=button("Connect","primary");self.connect.clicked.connect(self.toggle_connect);self.pin.returnPressed.connect(self.toggle_connect)
         bar.addWidget(self.address);bar.addWidget(self.pin);bar.addWidget(self.connect)
-        self.session_label=ElideLabel("No active session");bar.addWidget(self.session_label,1)
+        self.device_hint=label("","muted");self.device_hint.hide();bar.addWidget(self.device_hint)
+        self.actions_group=W.QWidget();actions=W.QHBoxLayout(self.actions_group);actions.setContentsMargins(0,0,0,0);actions.setSpacing(6)
+        self.session_label=ElideLabel("No active session");actions.addWidget(self.session_label,1)
         self.rec=button("Start recording","primary");self.rec.clicked.connect(self.record_start);self.rec.setEnabled(False)
         self.stop_rec=button("Stop","danger");self.stop_rec.clicked.connect(self.record_stop);self.stop_rec.setEnabled(False)
-        bar.addWidget(self.rec);bar.addWidget(self.stop_rec);self.header_grid.addWidget(panel,1,0,1,2)
-        # One low-height telemetry strip. Wrap Edge/Desktop groups at narrow widths.
+        self.power=button("Safe Shutdown","danger");self.power.clicked.connect(self.request_shutdown);self.power.setEnabled(False)
+        self.power.setToolTip("Pair with a shutdown-enabled jrcore-edgeAI first.")
+        actions.addWidget(self.rec);actions.addWidget(self.stop_rec);actions.addWidget(self.power)
+        self.header_grid.addWidget(self.connection_group,0,0);self.header_grid.addWidget(self.actions_group,0,1)
+        body.addWidget(panel)
+        # Slim inline jrcore-edgeAI and desktop metrics.
         metrics=surface();self.metrics_layout=W.QGridLayout(metrics)
         self.metrics_layout.setColumnStretch(0,0);self.metrics_layout.setColumnStretch(1,1)
         self.metrics_layout.setContentsMargins(8,5,8,5);self.metrics_layout.setHorizontalSpacing(18);self.metrics_layout.setVerticalSpacing(3)
         self.metrics={};self.metric_groups=[]
-        for group,items in (("EDGE",(("capture","Capture"),("ai","AI"),("temp","Temp"),("ram","RAM"))),
+        for group,items in (("jrcore-edgeAI",(("capture","Capture"),("ai","AI"),("temp","Temp"),("ram","RAM"))),
                             ("DESKTOP",(("display","Display"),("latency","P95 compose"),("local_cpu","CPU"),("local_ram","RAM")))):
             g=W.QWidget();line=W.QHBoxLayout(g);line.setContentsMargins(0,0,0,0);line.setSpacing(6)
             line.addWidget(label(group,"group"))
@@ -222,13 +222,13 @@ class Window(W.QMainWindow):
         mode=0 if self.width()>=1180 else 1
         if mode!=self.header_mode:
             self.header_mode=mode
-            self.header_grid.removeWidget(self.header_brand);self.header_grid.removeWidget(self.header_controls)
+            self.header_grid.removeWidget(self.connection_group);self.header_grid.removeWidget(self.actions_group)
             if mode==0:
-                self.header_grid.addWidget(self.header_brand,0,0)
-                self.header_grid.addWidget(self.header_controls,0,1)
+                self.header_grid.addWidget(self.connection_group,0,0)
+                self.header_grid.addWidget(self.actions_group,0,1)
             else:
-                self.header_grid.addWidget(self.header_brand,0,0,1,2)
-                self.header_grid.addWidget(self.header_controls,1,0,1,2)
+                self.header_grid.addWidget(self.connection_group,0,0,1,2)
+                self.header_grid.addWidget(self.actions_group,1,0,1,2)
         if mode!=self.metric_mode:
             self.metric_mode=mode
             self.metrics_layout.removeWidget(self.metric_groups[0]);self.metrics_layout.removeWidget(self.metric_groups[1])
@@ -265,6 +265,7 @@ class Window(W.QMainWindow):
     def apply_layers(self,*_):
         if self.renderer and len(self.layers)==4:self.renderer.configure(Layers(**{k:b.isChecked() for k,b in self.layers.items()}))
     def toggle_connect(self):
+        if self.shutdown_waiting or self.shutdown_job:return
         if self.client:
             if self.recorder and self.recorder.thread.is_alive():
                 self.notice.setText("Finish the recording before disconnecting.");return
@@ -273,14 +274,16 @@ class Window(W.QMainWindow):
         pin=self.pin.text()
         if len(pin)!=6 or not pin.isascii() or not pin.isdigit():self.notice.setText("Enter a six-digit numeric PIN.");return
         self.pair_job=PairAttempt(self.address.text().strip(),pin);self.connect.setEnabled(False)
-        self.pin.clear();self.notice.setText("Connecting to edge…")
-    def connected(self,client):
+        self.pin.clear();self.notice.setText("Connecting to jrcore-edgeAI…")
+    def connected(self,client,safe_shutdown=False):
+        self.safe_shutdown=safe_shutdown
         self.client=client;self.receiver=Receiver(client);self.renderer=RenderWorker(self.receiver)
         self.apply_layers();self.last_render_seq=-1;self.last_painted=None;self.presented.clear();self.render_times.clear()
         self.address.hide();self.pin.hide();self.device_hint.setText(client.url.replace("http://",""));self.device_hint.show();self.connect.setText("Disconnect");self.notice.setText("Direct Ethernet connection. Ready to observe.")
     def disconnect(self):
         if self.renderer:self.renderer.close()
         if self.receiver:self.receiver.close()
+        self.safe_shutdown=False;self.power.setEnabled(False)
         self.client=None;self.receiver=None;self.renderer=None;self.frame=None;self.status={};self.video.set_frame(None);self.faces.update_data(None,{})
         if self.fs_video:self.fs_video.set_frame(None)
         self.face_count.setText("0 detected");self.frame_info.setText("No live frame")
@@ -288,11 +291,44 @@ class Window(W.QMainWindow):
         self.rec.setEnabled(False);self.notice.setText("Disconnected. Enter the device PIN to reconnect.")
         for v in self.metrics.values():v.setText("—")
     def record_start(self):
-        if not self.client or (self.recorder and self.recorder.thread.is_alive()):return
+        if not self.client or self.shutdown_waiting or self.shutdown_job or (self.recorder and self.recorder.thread.is_alive()):return
         d=RecordingDialog(self,self.root)
         if run_dialog(d)!=W.QDialog.Accepted:return
         o=d.options();self.root=o.root
         self.recorder=Recorder(self.client,o);self._session_notice_key=None;self.notice.setText("Starting session…")
+    def request_shutdown(self):
+        if not self.client or not self.safe_shutdown or self.shutdown_waiting or self.shutdown_job or self.closing:return
+        busy=bool(self.recorder and self.recorder.thread.is_alive())
+        text=("Finish and save the active recording, then shut down jrcore-edgeAI?" if busy else
+              "Safely power off jrcore-edgeAI? The camera and live stream will stop.")
+        answer=W.QMessageBox.question(self,"Safe Shutdown",text+"\n\nDisconnecting or closing MicroVision alone does not power off the Pi.",
+            W.QMessageBox.Yes|W.QMessageBox.No,W.QMessageBox.No)
+        if answer!=W.QMessageBox.Yes:return
+        self.shutdown_waiting=True
+        self.rec.setEnabled(False);self.connect.setEnabled(False);self.power.setEnabled(False)
+        if busy:
+            self.record_stop();self.notice.setText("Finalizing session before Safe Shutdown…")
+        else:self.start_shutdown_request()
+    def start_shutdown_request(self):
+        self.shutdown_waiting=False
+        self.shutdown_job=ShutdownAttempt(self.client)
+        self.notice.setText("Requesting authenticated Safe Shutdown…")
+    def poll_shutdown(self,busy):
+        if self.shutdown_waiting and not busy:
+            state=self.recorder.snapshot() if self.recorder else {}
+            if state.get("state")!="complete" or state.get("message")!="Session saved":
+                self.shutdown_waiting=False
+                self.notice.setText("Safe Shutdown cancelled: review the recording result before requesting again.")
+            else:self.start_shutdown_request()
+        if self.shutdown_job:
+            _,result=self.shutdown_job.result.get()
+            if result is not None:
+                self.shutdown_job=None
+                if result.accepted or result.uncertain:
+                    self.disconnect()
+                    self.connection.setText("POWEROFF QUEUED" if result.accepted else "CHECK DEVICE")
+                    self.connection.setStyleSheet("color:#a66d37;font-weight:700")
+                self.notice.setText(result.message)
     def show_folder(self):
         if self.recorder:
             folder=self.recorder.snapshot().get("folder")
@@ -311,7 +347,7 @@ class Window(W.QMainWindow):
             _,result=self.pair_job.result.get()
             if result:
                 self.pair_job=None;self.connect.setEnabled(True)
-                if result.client:self.connected(result.client)
+                if result.client:self.connected(result.client,result.safe_shutdown)
                 else:self.notice.setText(result.error)
         live=False
         if self.receiver and self.renderer:
@@ -351,11 +387,15 @@ class Window(W.QMainWindow):
                 for k,v in (("capture",fmt(st.get("capture",{}).get("fps_sustained")," fps") if fresh else "—"),("ai",fmt(st.get("hailo",{}).get("fps_sustained")," fps") if fresh else "—"),("display",fmt(fps," fps")),("latency",fmt(p95," ms")),("temp",fmt(sysm.get("temperature_c")," °C") if fresh else "—"),("ram",fmt(sysm.get("ram_used_mib")," MiB",0) if fresh else "—")):
                     self.metrics[k].setText(v)
         busy=bool(self.recorder and self.recorder.thread.is_alive())
-        self.rec.setEnabled(bool(live and not busy and not self.closing));self.connect.setEnabled(not busy and not self.pair_job and not self.closing)
+        pending=self.shutdown_waiting or self.shutdown_job is not None
+        self.rec.setEnabled(bool(live and not busy and not self.closing and not pending));self.connect.setEnabled(not busy and not self.pair_job and not self.closing and not pending)
+        self.power.setEnabled(bool(live and self.safe_shutdown and not pending and not self.closing))
+        self.power.setToolTip("Finalize recording, then request system poweroff." if self.safe_shutdown else "Requires jrcore-edgeAI v0.6.1 with --safe-shutdown.")
+
         if self.recorder:
             state=self.recorder.snapshot();mode=state.get("state")
             self.open_folder.setVisible(bool(state.get("folder") and mode in ("complete","error")))
-            self.stop_rec.setEnabled(mode in ("starting","recording","reconnecting") and not self.closing)
+            self.stop_rec.setEnabled(mode in ("starting","recording","reconnecting") and not self.closing and not pending)
             self.session_label.setText(f"{mode.upper()} · {state.get('frames',0)} 4K / {state.get('display_frames',0)} drawn · {state.get('history_missing',0)} gaps")
             notice_key=(mode,state.get("message"),state.get("folder"))
             if notice_key!=self._session_notice_key:
@@ -364,8 +404,11 @@ class Window(W.QMainWindow):
                     self.notice.setText((state.get("message") or mode)+("  ·  "+state["folder"] if state.get("folder") else ""))
                 elif mode in ("exporting","sampling","rendering","stopping"):
                     self.notice.setText(mode.capitalize()+" session…")
+        self.poll_shutdown(busy)
         if self.closing and not busy:self.close()
     def closeEvent(self,event):
+        if self.shutdown_waiting or self.shutdown_job:
+            event.ignore();return
         if self.recorder and self.recorder.thread.is_alive():
             if not self.closing:
                 answer=W.QMessageBox.question(self,"Close MicroVision","Finish this recording and close MicroVision?",W.QMessageBox.Yes|W.QMessageBox.No,W.QMessageBox.No)
