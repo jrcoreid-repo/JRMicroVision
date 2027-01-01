@@ -13,12 +13,12 @@ if EDGE.is_dir():sys.path.insert(0,str(EDGE))
 from qt_compat import QtCore as C, QtGui as G, QtWidgets as W, Qt, BINDING, run_app, run_dialog
 from network import PairAttempt, Receiver, ShutdownAttempt, TrafficActivity, TrafficPulse, ethernet_display
 from render import RenderWorker, Layers
-from recording import Recorder, Options, ACTIVE, find_ffmpeg
+from recording import Recorder, Options, FINALIZING, find_ffmpeg
 from widgets import VideoWidget, FacesWidget, fmt
 from camera_settings import CameraDialog
 import brand
 
-VERSION="0.1.6"
+VERSION="0.1.7"
 
 STYLE="""
 QWidget { font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 13px; color: #182a30; }
@@ -190,7 +190,7 @@ class Window(W.QMainWindow):
         super().__init__();self.setWindowTitle("JR-CORE MicroVision v"+VERSION);self.resize(1360,820);self.setMinimumSize(820,580)
         self.root=root;self.client=None;self.pair_job=None;self.receiver=None;self.renderer=None;self.recorder=None
         self.last_render_seq=-1;self.last_painted=None;self.frame=None;self.status={};self.cards_at=0.
-        self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None
+        self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None;self._feedback_dismissed=None;self._feedback_tone=None
         self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None;self.camera_controls=False;self.camera_dialog=None
         self.traffic=None;self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")};self.traffic_lamps={};self.traffic_on={};self.net_sample_key=None;self.net_sample_at=0.
         self.presented=deque(maxlen=120);self.render_times=deque(maxlen=120);self.closing=False
@@ -237,6 +237,20 @@ class Window(W.QMainWindow):
         actions.addWidget(self.rec);actions.addWidget(self.stop_rec)
         self.header_grid.addWidget(self.connection_group,0,0);self.header_grid.addWidget(self.actions_group,0,1)
         body.addWidget(panel)
+        # Non-modal, compact feedback appears only for finalization or results.
+        self.session_feedback=W.QFrame();self.session_feedback.setObjectName("sessionFeedback")
+        feedback=W.QHBoxLayout(self.session_feedback);feedback.setContentsMargins(9,5,9,5);feedback.setSpacing(9)
+        self.feedback_title=label("");self.feedback_title.setAccessibleName("Session status");feedback.addWidget(self.feedback_title)
+        self.feedback_detail=ElideLabel("");feedback.addWidget(self.feedback_detail,1)
+        self.feedback_elapsed=label("","muted");feedback.addWidget(self.feedback_elapsed)
+        self.feedback_progress=W.QProgressBar();self.feedback_progress.setRange(0,0);self.feedback_progress.setTextVisible(False)
+        self.feedback_progress.setFixedSize(72,7);self.feedback_progress.setAccessibleName("Finalization in progress")
+        self.feedback_progress.setStyleSheet("QProgressBar {background:#e1e8e5;border:0;border-radius:3px;} QProgressBar::chunk {background:#168675;border-radius:3px;}")
+        feedback.addWidget(self.feedback_progress)
+        self.open_folder=button("Open session folder",icon="folder");self.open_folder.clicked.connect(self.show_folder);feedback.addWidget(self.open_folder)
+        self.dismiss_feedback=button("×");self.dismiss_feedback.setFixedWidth(29);self.dismiss_feedback.setToolTip("Dismiss session notification")
+        self.dismiss_feedback.setAccessibleName("Dismiss session notification");self.dismiss_feedback.clicked.connect(self.dismiss_session_feedback);feedback.addWidget(self.dismiss_feedback)
+        self.session_feedback.hide();body.addWidget(self.session_feedback)
         # Slim inline jrcore-edgeAI and desktop metrics.
         metrics=surface();self.metrics_layout=W.QGridLayout(metrics)
         self.metrics_layout.setColumnStretch(0,0);self.metrics_layout.setColumnStretch(1,1)
@@ -280,8 +294,7 @@ class Window(W.QMainWindow):
         self.splitter.splitterMoved.connect(self.splitter_moved)
         # A single status line replaces the separate long session-path row.
         self.notice=ElideLabel("Enter the 6-digit PIN shown on jrcore-edgeAI.")
-        self.open_folder=button("Open session folder",icon="folder");self.open_folder.hide();self.open_folder.clicked.connect(self.show_folder)
-        footer=W.QHBoxLayout();footer.setSpacing(6);footer.addWidget(self.notice,1);footer.addWidget(self.open_folder);footer.addSpacing(12);footer.addWidget(self.power)
+        footer=W.QHBoxLayout();footer.setSpacing(6);footer.addWidget(self.notice,1);footer.addSpacing(12);footer.addWidget(self.power)
         body.addLayout(footer)
         self.timer=C.QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(33)
         self.last_metrics=0.
@@ -383,7 +396,8 @@ class Window(W.QMainWindow):
         d=RecordingDialog(self,self.root)
         if run_dialog(d)!=W.QDialog.Accepted:return
         o=d.options();self.root=o.root
-        self.recorder=Recorder(self.client,o);self._session_notice_key=None;self.notice.setText("Starting session…")
+        self.recorder=Recorder(self.client,o);self._session_notice_key=None;self._feedback_dismissed=None
+        self.session_feedback.hide();self.notice.setText("Starting session…")
     def request_shutdown(self):
         if not self.client or not self.safe_shutdown or self.shutdown_waiting or self.shutdown_job or self.closing:return
         busy=bool(self.recorder and self.recorder.thread.is_alive())
@@ -422,7 +436,67 @@ class Window(W.QMainWindow):
             folder=self.recorder.snapshot().get("folder")
             if folder and Path(folder).is_dir():G.QDesktopServices.openUrl(C.QUrl.fromLocalFile(folder))
     def record_stop(self):
-        if self.recorder:self.recorder.stop_recording()
+        if self.recorder:
+            self.recorder.stop_recording()
+            self.stop_rec.setEnabled(False);self.rec.setEnabled(False)
+            state=self.recorder.snapshot()
+            if isinstance(state,dict):self.update_session_feedback(state,time.monotonic())
+    def dismiss_session_feedback(self):
+        self._feedback_dismissed=self.recorder;self.session_feedback.hide()
+    def update_session_feedback(self,state,now):
+        mode=state.get("state")
+        finalizing=mode in FINALIZING
+        terminal=mode in ("complete","error")
+        self.rec.setText("Saving…" if finalizing else "Start recording")
+        if not (finalizing or terminal) or (terminal and self._feedback_dismissed is self.recorder and self.recorder is not None):
+            self.session_feedback.hide();return
+        frames=state.get("frames",0)
+        detail=state.get("detail") or ""
+        tone="working"
+        if finalizing:
+            title={"stopping":"Finishing recording…","saving":"Saving source files…","exporting":"Exporting log CSV…",
+                   "sampling":"Exporting face crops…","rendering":"Rendering annotated MP4…"}[mode]
+            if mode=="stopping":
+                remaining=state.get("remaining_events")
+                detail=(f"{remaining:,} buffered events remaining" if type(remaining) is int else detail or "Receiving final buffered data")
+            elif mode=="saving":detail="Closing video files, saving session index and releasing recorder"
+            elif mode in ("exporting","sampling","rendering"):
+                prefix=("Source video and CSV saved" if state.get("raw_saved") and state.get("csv_saved") else
+                        "Source video saved" if state.get("raw_saved") else "CSV logs saved" if state.get("csv_saved") else "")
+                detail=" · ".join(filter(None,(prefix,detail)))
+        elif mode=="complete":
+            success=state.get("message")=="Session saved"
+            tone="success" if success else "warning"
+            title="Session saved" if success else "Session saved with warnings"
+            detail=f"{frames:,} source frames"
+            if state.get("csv_saved"):detail+=" · CSV logs saved"
+            if state.get("face_samples") is not None:detail+=f" · {state['face_samples']:,} face crops"
+            if state.get("render_saved"):detail+=" · annotated MP4 export finished"
+            if not success:detail=state.get("message") or "Review session files"
+        else:
+            tone="error"
+            title="Export failed" if state.get("raw_saved") or state.get("csv_saved") else "Recording failed"
+            prefix=("Source video and CSV saved; " if state.get("raw_saved") and state.get("csv_saved") else
+                    "Source archive saved; " if state.get("raw_saved") else "CSV logs saved; " if state.get("csv_saved") else "")
+            detail=prefix+(state.get("message") or "Review session files")
+        if tone!=self._feedback_tone:
+            self._feedback_tone=tone
+            bg,border,fg={"working":("#f1f6f4","#cbded7","#126b5a"),"success":("#e9f7ef","#bcdeca","#146d47"),
+                          "warning":("#fff5e5","#edcf9e","#946220"),"error":("#fff0ed","#e8c3bd","#a84940")}[tone]
+            self.session_feedback.setStyleSheet(f"QFrame#sessionFeedback {{background:{bg};border:1px solid {border};border-radius:8px;}}")
+            self.feedback_title.setStyleSheet(f"color:{fg};font-size:13px;font-weight:700;")
+        if self.feedback_title.text()!=title:self.feedback_title.setText(title)
+        self.feedback_detail.setText(detail)
+        folder=state.get("folder")
+        if terminal and folder:self.feedback_detail.setToolTip(detail+"\n"+folder)
+        started=state.get("finalize_started_s")
+        end=state.get("finalize_finished_s",now) if terminal else now
+        elapsed=max(0,int(end-started)) if isinstance(started,(int,float)) else 0
+        elapsed_text=f"{elapsed//60:02d}:{elapsed%60:02d}" if isinstance(started,(int,float)) else ""
+        if self.feedback_elapsed.text()!=elapsed_text:self.feedback_elapsed.setText(elapsed_text)
+        self.feedback_progress.setVisible(finalizing)
+        self.open_folder.setVisible(bool(terminal and folder));self.dismiss_feedback.setVisible(terminal)
+        self.session_feedback.show()
     def painted(self,frame):
         # Count actual unique displayed frame IDs, not paint events or timer ticks.
         pkt=frame.decoded.packet;key=(pkt.frame_id,pkt.sensor_ns)
@@ -512,17 +586,19 @@ class Window(W.QMainWindow):
 
         if self.recorder:
             state=self.recorder.snapshot();mode=state.get("state")
-            self.open_folder.setVisible(bool(state.get("folder") and mode in ("complete","error")))
+            self.update_session_feedback(state,now)
             self.stop_rec.setEnabled(mode in ("starting","recording","reconnecting") and not self.closing and not pending)
             photos=state.get("face_samples")
-            self.session_label.setText(f"{mode.upper()} · {state.get('frames',0)} source frames · {state.get('history_missing',0)} gaps"+(f" · {photos} crops" if photos is not None else ""))
+            short={"stopping":"FINALIZING","saving":"SAVING","exporting":"EXPORTING CSV","sampling":"FACE CROPS","rendering":"RENDERING MP4",
+                   "complete":"SAVED" if state.get("message")=="Session saved" else "CHECK SESSION","error":"ERROR"}.get(mode,str(mode).upper())
+            self.session_label.setText(f"{short} · {state.get('frames',0)} source frames · {state.get('history_missing',0)} gaps"+(f" · {photos} crops" if photos is not None else ""))
             notice_key=(mode,state.get("message"),state.get("folder"))
             if notice_key!=self._session_notice_key:
                 self._session_notice_key=notice_key
                 if mode in ("complete","error"):
                     self.notice.setText((state.get("message") or mode)+(f" · {photos} face crops"+(f" ({state['face_sample_note']})" if state.get("face_sample_note") else "") if photos is not None else "")+("  ·  "+state["folder"] if state.get("folder") else ""))
-                elif mode in ("exporting","sampling","rendering","stopping"):
-                    self.notice.setText(mode.capitalize()+" session…")
+                elif mode in FINALIZING:
+                    self.notice.setText("Finalizing session on this laptop. Please wait before starting another recording.")
         self.poll_shutdown(busy)
         if self.closing and not busy:self.close()
     def closeEvent(self,event):

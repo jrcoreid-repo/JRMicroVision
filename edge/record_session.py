@@ -267,6 +267,7 @@ def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,inf
                         cutoff=max(cursor,int(tail["latest"]))
                         manifest["stop_event_cutoff"]=cutoff
                         drain_deadline=time.monotonic()+15
+                        progress(dict(state="stopping",remaining_events=max(0,cutoff-cursor)))
                     except (OSError,ValueError,KeyError,TypeError):
                         manifest["stop_tail"]="cutoff_unavailable";break
                 if cursor>=cutoff:
@@ -327,12 +328,14 @@ def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,inf
             if kind=="video":manifest["video_payload_bytes"]+=len(payload)
             if kind=="preview":manifest["preview_payload_bytes"]+=len(payload)
             progress(dict(state="stopping" if stop.is_set() else "recording",
+                          remaining_events=max(0,cutoff-cursor) if cutoff is not None else None,
                           frames=manifest["counts"].get("video",0),parts=len(manifest["parts"])+1,
                           bytes=manifest["video_payload_bytes"]+manifest["preview_payload_bytes"],
                           preview_frames=manifest["counts"].get("preview",0),
                           preview_id_gaps=manifest["source_id_gaps"].get("preview",0),elapsed_s=(clock-first_clock)/1e9,
                           history_missing=manifest["history_missing"],video_id_gaps=manifest["source_id_gaps"].get("video",0),
                           free_bytes=shutil.disk_usage(folder).free if kind=="telemetry" else None))
+        if drain:progress(dict(state="saving"))
         if seg is not None:
             manifest["parts"].append(seg.close());seg=None
         manifest["state"]="complete"

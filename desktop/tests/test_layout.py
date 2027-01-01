@@ -63,6 +63,34 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(w.net_rate.text(),"—")
         w.close()
 
+    def test_finalization_banner_and_terminal_states(self):
+        w=Window("http://10.77.0.2:8000",Path.home())
+        w.timer.stop();w.resize(820,580);w.show();self.settle()
+        self.assertFalse(w.session_feedback.isVisible())
+        state={"state":"stopping","remaining_events":8,"frames":100,"finalize_started_s":10.}
+        w.update_session_feedback(state,15.);self.settle()
+        self.assertEqual(w.width(),820)
+        self.assertTrue(w.session_feedback.isVisible());self.assertTrue(w.feedback_progress.isVisible())
+        self.assertEqual(w.feedback_title.text(),"Finishing recording…")
+        self.assertIn("8 buffered",w.feedback_detail.toolTip());self.assertEqual(w.feedback_elapsed.text(),"00:05")
+        self.assertFalse(w.open_folder.isVisible());self.assertEqual(w.rec.text(),"Saving…")
+        for phase,title in (("saving","Saving source files…"),("exporting","Exporting log CSV…"),("sampling","Exporting face crops…"),("rendering","Rendering annotated MP4…")):
+            w.update_session_feedback(dict(state,state=phase,detail="Segment 1/2"),16.)
+            self.assertEqual(w.feedback_title.text(),title)
+        complete=dict(state,state="complete",message="Session saved",folder="/tmp/session",csv_saved=True,face_samples=5,render_saved=True,finalize_finished_s=17.)
+        w.update_session_feedback(complete,25.);self.settle()
+        self.assertEqual(w.feedback_title.text(),"Session saved");self.assertEqual(w.feedback_elapsed.text(),"00:07")
+        self.assertTrue(w.open_folder.isVisible());self.assertFalse(w.feedback_progress.isVisible())
+        self.assertIn("CSV logs saved",w.feedback_detail.toolTip())
+        self.assertEqual(w.rec.text(),"Start recording")
+        w.update_session_feedback(dict(complete,message="Disk reserve reached; archives saved."),25.)
+        self.assertEqual(w.feedback_title.text(),"Session saved with warnings")
+        w.update_session_feedback(dict(complete,state="error",raw_saved=True,message="Disk full"),25.)
+        self.assertEqual(w.feedback_title.text(),"Export failed");self.assertIn("Source video and CSV saved",w.feedback_detail.toolTip())
+        w.update_session_feedback(dict(complete,state="error",raw_saved=False,csv_saved=False,message="Network error"),25.)
+        self.assertEqual(w.feedback_title.text(),"Recording failed")
+        w.close()
+
     def test_record_options_face_consent_and_interval(self):
         dialog=RecordingDialog(None,Path.home())
         self.assertFalse(dialog.face_consent.isChecked())
