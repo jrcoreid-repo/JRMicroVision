@@ -194,7 +194,47 @@ def run_ffmpeg_quiet(args):
         raise RuntimeError(f"FFmpeg failed (exit {exc.returncode}): {message[-220:] or 'no error output'}") from exc
 
 
-def render_session(session,source="full",progress=None):
+def audio_info(part):
+    """Optional PCM WAV + clock sidecar; never guess camera/audio alignment."""
+    import wave
+    wav=part/"audio.wav";sidecar=part/"audio.json"
+    if not wav.exists() and not sidecar.exists():return None
+    if not wav.is_file() or not sidecar.is_file():
+        raise ValueError(f"{part.name}: audio.wav requires audio.json (and vice versa)")
+    with sidecar.open(encoding="utf-8") as f:meta=json.load(f)
+    start=meta.get("start_sensor_ns")
+    if type(start) is not int or start<0 or meta.get("clock")!="camera_sensor_ns":
+        raise ValueError(f"{part.name}: audio start_sensor_ns must use camera_sensor_ns clock")
+    with wave.open(str(wav),"rb") as f:
+        duration=f.getnframes()/f.getframerate()
+        if duration<=0:raise ValueError(f"{part.name}: empty audio")
+        return dict(start_sensor_ns=start,duration_s=duration,rate_hz=f.getframerate(),channels=f.getnchannels())
+
+
+def render_audio_args(part,index_name,fps):
+    audio=audio_info(part)
+    if audio is None:return []
+    first=last=None
+    with (part/index_name).open(encoding="utf-8",newline="") as f:
+        for row in csv.DictReader(f):
+            ts=int(row["sensor_ns"])
+            if first is None:first=ts
+            last=ts
+    if first is None:raise ValueError(f"{part.name}: audio cannot align without source frames")
+    offset=(audio["start_sensor_ns"]-first)/1e9
+    duration=(last-first)/1e9+1/fps
+    if offset>=duration or offset+audio["duration_s"]<=0:
+        raise ValueError(f"{part.name}: audio does not overlap source video")
+    # Trim audio recorded before the first frame, or insert silence before
+    # late audio. Pad the tail without shortening the video.
+    filt=(f"atrim=start={-offset:.9f},asetpts=PTS-STARTPTS" if offset<0
+          else f"adelay={round(offset*1000)}:all=1")
+    filt+=f",apad,atrim=duration={duration:.9f}"
+    return ["-i",str(part/"audio.wav"),"-map","0:v:0","-map","1:a:0","-af",filt,
+            "-c:a","aac","-b:a","128k"]
+
+
+def render_session(session,source="full",progress=None,output_dir=None,cancel=None):
     # Keep original camera time as VFR PTS (ms) using local streaming MJPEG,
     # then transcode only the rendered video to H.264.
     from PIL import Image
@@ -214,22 +254,26 @@ def render_session(session,source="full",progress=None):
     outputs=[]
     session_parts=parts(session,m);drawn=0
     for part_index,part in enumerate(session_parts,1):
+        if cancel and cancel():break
         if progress:progress(f"Segment {part_index}/{len(session_parts)} · drawing overlays")
         clean=part/video_name
         if not clean.exists():continue
-        result=part/f"rendered_{suffix}.mp4"
-        scratch=part/f"rendered_{suffix}_work.mkv";partial=part/f"rendered_{suffix}.partial.mp4"
+        target=Path(output_dir)/part.name if output_dir is not None else part
+        target.mkdir(parents=True,exist_ok=True)
+        result=target/f"rendered_{suffix}.mp4"
+        scratch=target/f"rendered_{suffix}_work.mkv";partial=target/f"rendered_{suffix}.partial.mp4"
         # Advance the matcher even on skipped existing outputs.
         if result.exists():
             with (part/index_name).open(encoding="utf-8",newline="") as f:
                 for row in csv.DictReader(f):matcher.exact(int(row["frame_id"]),int(row["sensor_ns"]))
             outputs.append(str(result.relative_to(session)));continue
-        if scratch.exists() or partial.exists() or (source=="full" and (part/"rendered_work.mkv").exists()):raise RuntimeError("Partial render exists; preserve or remove it before retry")
-        v=MJPEGMatroska(scratch,width,height,info["fps"])
+        if scratch.exists() or partial.exists() or (output_dir is None and source=="full" and (part/"rendered_work.mkv").exists()):raise RuntimeError("Partial render exists; preserve or remove it before retry")
+        audio_args=render_audio_args(part,index_name,info.get("archive_fps",info["fps"])) if output_dir is not None and source=="full" else []
+        v=MJPEGMatroska(scratch,width,height,info.get("archive_fps",info["fps"]) if source=="full" else info["fps"])
         try:
             with clean.open("rb") as src,(part/index_name).open(encoding="utf-8",newline="") as frames:
                 for row in csv.DictReader(frames):
-                    if shutil.disk_usage(part).free<512*1024**2:raise OSError("Disk reserve reached during rendering")
+                    if shutil.disk_usage(target).free<512*1024**2:raise OSError("Disk reserve reached during rendering")
                     seq,ts=int(row["frame_id"]),int(row["sensor_ns"])
                     src.seek(int(row["jpeg_offset"]));jpeg=src.read(int(row["jpeg_bytes"]))
                     with Image.open(io.BytesIO(jpeg)) as original:
@@ -243,8 +287,13 @@ def render_session(session,source="full",progress=None):
         finally:v.close()
         # ffmpeg may take time; never runs during the recording.
         if progress:progress(f"Segment {part_index}/{len(session_parts)} · encoding H.264 MP4")
-        run_ffmpeg_quiet([ffmpeg,"-nostdin","-v","error","-n","-i",str(scratch),"-c:v","libx264","-preset","fast",
-                          "-crf","21","-pix_fmt","yuv420p","-fps_mode","passthrough","-movflags","+faststart",str(partial)])
+        args=[ffmpeg,"-nostdin","-v","error","-n","-i",str(scratch)]
+        # New offline projects may include a sidecar WAV in the exact camera clock.
+        # Legacy exports and sessions without audio are unchanged.
+        args+=audio_args
+        args+=["-c:v","libx264","-preset","fast","-crf","21","-pix_fmt","yuv420p",
+               "-fps_mode","passthrough","-movflags","+faststart",str(partial)]
+        run_ffmpeg_quiet(args)
         partial.rename(result);scratch.unlink();outputs.append(str(result.relative_to(session)))
     return outputs
 
