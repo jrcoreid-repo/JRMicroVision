@@ -29,27 +29,32 @@ def get_state(client):
     return obj
 
 class CameraJob:
-    def __init__(self,client,settings=None):
+    def __init__(self,client,settings=None,action=None):
         self.result=Latest()
-        self.thread=threading.Thread(target=self.run,args=(client,settings),daemon=True,name="camera-control")
+        self.thread=threading.Thread(target=self.run,args=(client,settings,action),daemon=True,name="camera-control")
         self.thread.start()
-    def run(self,client,settings):
+    def run(self,client,settings,action):
         try:
             c=EdgeClient(client.url,client.token,getattr(client,"activity",None))
-            if settings is None:self.result.put((get_state(c),"",False));return
-            reply=c.post("/camera/settings",{"settings":settings})
+            if action is None and settings is None:self.result.put((get_state(c),"",None));return
+            action=action or "apply"
+            # Older engines silently ignore unknown action keys. Never send a persistent
+            # action unless the live endpoint explicitly advertises support.
+            if action!="apply" and not get_state(c).get("profile_supported"):
+                self.result.put((None,"Update jrcore-edgeAI to save startup settings.",action));return
+            reply=c.post("/camera/settings",{"action":action} if action=="restore" else {"action":action,"settings":settings})
             ident=reply["request_id"];deadline=time.monotonic()+4
             while time.monotonic()<deadline:
                 state=get_state(c)
                 if state.get("ack_id")==ident:
-                    self.result.put((state,state.get("error") or "",True));return
+                    self.result.put((state,state.get("error") or "",action));return
                 time.sleep(.12)
-            self.result.put((None,"Adjustment acknowledgement timed out. Reload to check settings; do not retry blindly.",True))
+            self.result.put((None,"Adjustment acknowledgement timed out. Reload to check settings; do not retry blindly.",action))
         except HTTPError as exc:
             message={400:"Invalid camera setting; reload supported ranges.",401:"Pair again to adjust the camera.",404:"Update jrcore-edgeAI to v0.6.3.",409:"Camera controls are locked or another adjustment is pending.",503:"Camera not ready or controls unavailable."}.get(exc.code,f"Camera request failed (HTTP {exc.code}). Reload before retrying.")
-            self.result.put((None,message,settings is not None))
+            self.result.put((None,message,action))
         except Exception:
-            self.result.put((None,"Camera request failed or status unknown. Reload to check current settings.",settings is not None))
+            self.result.put((None,"Camera request failed or status unknown. Reload to check current settings.",action))
 
 class ScaleControl(W.QWidget):
     def __init__(self,key,spec):
@@ -79,7 +84,7 @@ class ScaleControl(W.QWidget):
 class CameraDialog(W.QDialog):
     def __init__(self,parent,client,status_provider):
         super().__init__(parent);self.client=client;self.provider=status_provider;self.job=None
-        self.setWindowTitle("Camera settings · jrcore-edgeAI");self.resize(510,580)
+        self.setWindowTitle("Camera settings · jrcore-edgeAI");self.resize(530,640)
         if parent is not None:self.move(parent.geometry().right()-530,parent.geometry().top()+65)
         self.caps={};self.controls={};self.actual={};self.state={};self.needs_reload=True
         layout=W.QVBoxLayout(self);layout.setContentsMargins(16,14,16,14);layout.setSpacing(8)
@@ -89,11 +94,17 @@ class CameraDialog(W.QDialog):
         scroll.setWidget(self.form_widget);layout.addWidget(scroll,1)
         note=W.QLabel("Apply changes to the camera while viewing live video. Controls are locked during recording. Focus and aperture on the HQ lens are manual.");note.setWordWrap(True);note.setObjectName("muted");layout.addWidget(note)
         self.message=W.QLabel("Reading supported ranges…");self.message.setWordWrap(True);layout.addWidget(self.message)
+        self.profile_label=W.QLabel("");self.profile_label.setWordWrap(True);self.profile_label.setObjectName("muted");layout.addWidget(self.profile_label)
         row=W.QHBoxLayout();self.reload=W.QPushButton("Reload");self.reset=W.QPushButton("Auto / defaults")
-        self.apply=W.QPushButton("Apply");self.apply.setObjectName("primary");self.close_button=W.QPushButton("Close")
-        row.addWidget(self.reload);row.addWidget(self.reset);row.addStretch();row.addWidget(self.apply);row.addWidget(self.close_button)
-        layout.addLayout(row)
-        self.reload.clicked.connect(self.load);self.reset.clicked.connect(self.reset_values);self.apply.clicked.connect(self.submit);self.close_button.clicked.connect(self.reject)
+        self.restore=W.QPushButton("Restore defaults");self.restore.setObjectName("danger")
+        row.addWidget(self.reload);row.addWidget(self.reset);row.addStretch();row.addWidget(self.restore);layout.addLayout(row)
+        row=W.QHBoxLayout();self.apply=W.QPushButton("Apply");self.save=W.QPushButton("Save as default")
+        self.save.setObjectName("primary");self.close_button=W.QPushButton("Close")
+        self.apply.setToolTip("Apply for this run only; the saved startup calibration is unchanged.")
+        self.save.setToolTip("Apply the staged settings and save them on jrcore-edgeAI for future boots.")
+        self.restore.setToolTip("Reset camera controls and remove the saved startup calibration.")
+        row.addStretch();row.addWidget(self.apply);row.addWidget(self.save);row.addWidget(self.close_button);layout.addLayout(row)
+        self.reload.clicked.connect(self.load);self.reset.clicked.connect(self.reset_values);self.apply.clicked.connect(lambda:self.submit());self.save.clicked.connect(lambda:self.submit("save"));self.restore.clicked.connect(self.restore_defaults);self.close_button.clicked.connect(self.reject)
         self.timer=C.QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(100)
         self.load()
     def load(self):
@@ -103,6 +114,7 @@ class CameraDialog(W.QDialog):
         idle=self.job is None
         ready=idle and bool(self.controls) and not self.needs_reload and not self.state.get("locked")
         for b in (self.apply,self.reset):b.setEnabled(ready)
+        for b in (self.save,self.restore):b.setEnabled(ready and bool(self.state.get("profile_supported")))
         self.reload.setEnabled(idle);self.close_button.setEnabled(idle)
         self.form_widget.setEnabled(ready)
         self.sync_modes()
@@ -154,9 +166,17 @@ class CameraDialog(W.QDialog):
     def reset_values(self):
         self.set_values({k:s["default"] for k,s in self.caps.items()})
         self.message.setText("Default values staged. Click Apply to send them.")
-    def submit(self):
-        if self.job or self.needs_reload or not self.controls:return
-        self.job=CameraJob(self.client,self.values());self.message.setText("Sending camera settings…");self.enable()
+    def restore_defaults(self):
+        if not self.restore.isEnabled():return
+        answer=W.QMessageBox.question(self,"Restore camera defaults",
+            "Remove the saved startup calibration and reset camera controls? Recordings and other device settings are not affected.",
+            W.QMessageBox.Yes|W.QMessageBox.No,W.QMessageBox.No)
+        if answer==W.QMessageBox.Yes:self.submit("restore")
+    def submit(self,action="apply"):
+        if self.job or self.needs_reload or not self.controls or self.state.get("locked"):return
+        if action!="apply" and not self.state.get("profile_supported"):return
+        self.job=CameraJob(self.client,None if action=="restore" else self.values(),action)
+        self.message.setText("Sending camera settings…");self.enable()
     def tick(self):
         current=self.provider() or self.state
         if current.get("revision",0)<self.state.get("revision",0):current=self.state
@@ -171,13 +191,20 @@ class CameraDialog(W.QDialog):
         if not self.job:return
         _,result=self.job.result.get()
         if result is None:return
-        self.job=None;state,error,applied=result
+        self.job=None;state,error,action=result
         if state is not None:
             self.needs_reload=False;self.build(state)
-            self.message.setText(("Camera rejected settings: "+error) if error else
-                "Settings submitted to camera. Wait for exposure and colour to settle." if applied else
+            warning=state.get("profile_warning")
+            self.profile_label.setText(warning or ("Startup profile: saved · current settings match" if state.get("profile_matches") else
+                "Startup profile: saved · current changes are temporary" if state.get("profile_saved") else
+                "Startup profile: none · camera defaults at boot" if state.get("profile_supported") else
+                "Startup profile unavailable on this engine."))
+            self.message.setText(("Adjustment or profile operation failed: "+error+"; check current settings.") if error else
+                "Calibration saved on jrcore-edgeAI. Wait for exposure and colour to settle." if action=="save" else
+                "Camera defaults restored. Saved calibration removed." if action=="restore" else
+                "Temporary settings submitted. Wait for exposure and colour to settle." if action=="apply" else
                 "Controls locked during active recording." if state.get("locked") else
-                "Adjust values, then Apply." if self.controls else "No supported camera controls.")
+                "Adjust values, then Apply or Save as default." if self.controls else "No supported camera controls.")
         else:
             self.needs_reload=True;self.message.setText(error)
         self.enable()
