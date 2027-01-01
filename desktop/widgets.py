@@ -4,6 +4,7 @@ from qt_compat import QtCore as C, QtGui as G, QtWidgets as W, Qt
 from protocol import box, integer, number, expression_for, EXPRESSION_LABELS
 from render import pen
 from standby_brand import link_image
+from head_pose_format import record as head_record, angles as head_angles
 
 ACCENT="#168675";INK="#182a30";MUTED="#65767c";LINE="#dbe3e2"
 BAR_COLORS=("#d96f65","#92b086","#ad91c8","#e0af52","#8da4ad","#72a7d6","#e69c75")
@@ -164,6 +165,12 @@ class FacesWidget(W.QWidget):
         a=f.get("activity") or {};tx=x+thumb+21;tw=w-thumb-31
         text(p,C.QRectF(tx,y+8,tw,22),f"F{f['track_id']:02d}",18,INK,True)
         quality={"ok":"Mesh available","small":"Face too small","budget":"Mesh budget"}.get(f.get("mesh_status"),"Mesh unavailable")
+        packet=self.frame.decoded.packet if self.frame else None
+        hp=head_record(f,packet.frame_id,packet.sensor_ns) if packet else None
+        oriented=head_angles(hp)
+        if oriented is not None:
+            approx="≈ " if hp["mode"]=="approximate" else ""
+            quality=approx+"  ".join(f"{k} {v:+.0f}°" for k,v in zip(("P","Y","R"),oriented))
         text(p,C.QRectF(tx,y+31,tw,15),quality,10,MUTED)
         text(p,C.QRectF(tx,y+47,tw,16),"Motion "+fmt(a.get("motion_pct_eye_distance_s"),"%/s"),12,ACCENT,True)
         text(p,C.QRectF(tx,y+65,tw,15),"Eye "+fmt(a.get("eye_opening_pct"),"%")+"  ·  Mouth "+fmt(a.get("mouth_opening_pct"),"%"),10,MUTED)
