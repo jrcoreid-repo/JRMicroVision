@@ -77,6 +77,17 @@ assert(card.chartCtx.ops.filter(x=>x[0]==="moveTo").length>=4,"missing value bre
 run(`lastHeader.sensor_ns=2_000_000_000;status.expression_enabled=true;status.expression={state:"running",labels:expressionLabels,results:{"1":{frame_id:19,sensor_ns:1_500_000_000,scores:[.1,0,0,.1,.7,.1,0]}}};renderCards(lastHeader,true)`);
 assert.equal(card.exp.hidden,false);assert.equal(card.expBars.hidden,false);assert.equal(card.expTop.textContent,"Neutral");
 assert.equal(card.expRows[4].score.textContent,"70%");
+// Colors follow category, never the changing winning score.
+const palette=[...html.matchAll(/\.expression-row\[data-category="([^"]+)"\]\{--category-color:(#[0-9a-f]{6})\}/g)];
+assert.deepEqual(palette.map(m=>m[1]),Array.from(card.expRows,r=>r.row.dataset.category));
+assert.equal(palette.length,7);assert.equal(new Set(palette.map(m=>m[2])).size,7);
+assert(html.includes('background:var(--category-color,#8995a4)'));
+assert.equal(card.expRows[4].row.dataset.top,"true");
+run("status.expression.results['1'].scores=[.6,0,0,.1,.2,.1,0];renderCards(lastHeader,true)");
+assert.equal(card.expRows[0].row.dataset.top,"true");
+assert.equal(card.expRows[4].row.dataset.top,"false");
+assert.equal(card.expRows[4].row.dataset.category,"Neutral");
+assert.equal(card.expRows[0].row.dataset.category,"Angry");
 run("status.expression.results['1'].frame_id=21;renderCards(lastHeader,true)");
 assert.equal(card.expBars.hidden,true,"never show result from future frame");
 run("status.expression.results['1'].frame_id=19;status.expression.results['1'].sensor_ns=0;lastHeader.sensor_ns=3_000_000_000;renderCards(lastHeader,true)");

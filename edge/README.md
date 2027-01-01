@@ -577,6 +577,17 @@ and matching track card. Mock CPU worker tests verify exact crop and
 expiry handling. The actual ONNX model, OpenCV runtime, Pi load and
 face-expression accuracy are not tested in the development environment.
 
+### Edge v0.4.4 — categorical expression bar colors
+
+Presentation-only update from v0.4.3: each of the seven visual-expression
+model categories has a fixed CSS color, with slightly thicker rounded bars.
+The winning category uses bold text rather than overriding its color.
+Colors are categorical visual guides, not valence/engagement measurements.
+Existing labels, numeric scores, sample age, validity gates, card layout,
+frame rates, model scheduling and all inference code are unchanged.
+The server version string is updated; no additional model or dependency
+is required. Use the same v0.4.3 launch command and refresh the browser.
+
 ### Phase 3 — laptop archive
 
 Copy only `edge/record_client.py` to a Windows laptop with Python 3 or clone the repository there. No pip dependencies for this client.

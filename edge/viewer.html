@@ -70,13 +70,20 @@ button[aria-pressed=true]::before{background:var(--accent)}
 .expression-panel[hidden],.expression-bars[hidden]{display:none}
 .expression-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px}
 .expression-head span{font-size:11px;color:var(--muted)}
-.expression-head strong{font-size:13px;font-weight:650;color:var(--accent)}
+.expression-head strong{font-size:13px;font-weight:650;color:var(--text)}
 .expression-state{font-size:10px;color:var(--muted);margin:0 0 7px}
 .expression-bars{display:grid;gap:5px}
 .expression-row{display:grid;grid-template-columns:68px minmax(0,1fr) 37px;align-items:center;gap:8px;font-size:11px;color:var(--muted)}
-.expression-track{height:6px;background:#e7edee;border-radius:3px;overflow:hidden}
-.expression-fill{height:100%;background:#83c4b7;width:0;border-radius:3px}
-.expression-row[data-top=true] .expression-fill{background:#168b77}
+/* Fixed categorical colors: never encode positive/negative emotion or score rank. */
+.expression-row[data-category="Angry"]{--category-color:#d94b54}
+.expression-row[data-category="Disgust"]{--category-color:#729447}
+.expression-row[data-category="Fearful"]{--category-color:#8b6bc4}
+.expression-row[data-category="Happy"]{--category-color:#d5a128}
+.expression-row[data-category="Neutral"]{--category-color:#8995a4}
+.expression-row[data-category="Sad"]{--category-color:#4388c9}
+.expression-row[data-category="Surprised"]{--category-color:#199b9b}
+.expression-track{height:8px;background:#e8edf0;border-radius:4px;overflow:hidden}
+.expression-fill{height:100%;background:var(--category-color,#8995a4);width:0;border-radius:4px}
 .expression-row[data-top=true]{color:var(--text);font-weight:600}
 .expression-score{text-align:right;font-variant-numeric:tabular-nums}
 .faces-empty{font-size:12px;color:var(--muted);margin:0;padding:12px 0}
@@ -333,7 +340,7 @@ function packCard(id){
  const expState=document.createElement("p");expState.className="expression-state";
  const expBars=document.createElement("div");expBars.className="expression-bars";expBars.hidden=true;
  const expRows=expressionLabels.map(label=>{
-  const row=document.createElement("div");row.className="expression-row";
+  const row=document.createElement("div");row.className="expression-row";row.dataset.category=label;
   const name=document.createElement("span");name.textContent=label;
   const track=document.createElement("div");track.className="expression-track";
   const fill=document.createElement("div");fill.className="expression-fill";track.append(fill);
