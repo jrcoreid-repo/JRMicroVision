@@ -126,7 +126,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                 "mesh_preprocess","mesh_presence","mesh_min_px","mesh_margin","mesh_overlap","mesh_workers","main_ring",
                 "expression_fps","expression_min_px","expression_score_mode","motion_fps","motion_threshold","cv_threads","archive_fps","archive_jpeg_backend")},
             models={k:Path(getattr(cfg,k+"_model")).name for k in ("pose","face","mesh","expression")},
-            version="edge-v0.6.1",mock=cfg.mock,lease_active=lease.active(),safe_shutdown=poweroff.enabled)
+            version="edge-v0.6.2",mock=cfg.mock,lease_active=lease.active(),safe_shutdown=poweroff.enabled,archive_preview=lease.archive_preview)
     page=Path(__file__).with_name("viewer.html").read_bytes()
     class Handler(BaseHTTPRequestHandler):
         protocol_version="HTTP/1.1"
@@ -184,7 +184,9 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                         stop.set()
                 with cache.cv:
                     if self.path=="/record/start":
-                        key=None if poweroff.pending else lease.begin()
+                        archive_preview=obj.get("archive_preview",True)
+                        if type(archive_preview) is not bool:return self.respond(400,b"archive_preview must be boolean","text/plain")
+                        key=None if poweroff.pending else lease.begin(archive_preview)
                         if key:
                             clear_history()
                             cache.archive=None
@@ -300,7 +302,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                         elif i==1: cache.archive=item
                         elif i==2: cache.add_result(item)
                         else: cache.motion=json.loads(item[2])
-                        if active:
+                        if active and (i!=0 or lease.archive_preview):
                             history.publish(("preview","video","analysis","motion")[i],item[0],item[1],item[2])
                 if history is not None and expression is not None:
                     expr=expression.get(expr_last)
@@ -335,7 +337,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                     system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
                     system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.6.1",safe_shutdown=poweroff.enabled,recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive and (lease is None or lease.active()),archive_fps=cfg.archive_fps,archive_backend=cfg.archive_jpeg_backend,recording_active=lease.active() if lease else False,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
+                    cache.status=dict(version="edge-v0.6.2",safe_shutdown=poweroff.enabled,recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive and (lease is None or lease.active()),archive_fps=cfg.archive_fps,archive_backend=cfg.archive_jpeg_backend,recording_active=lease.active() if lease else False,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
                         stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
                         analysis=cache.analysis_summary)
