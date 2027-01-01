@@ -1,5 +1,64 @@
 # jrcore-edgeAI v0.6.5 — JR-CORE MicroVision
 
+## Device autostart (setup branch; OLED hardware optional)
+
+The installed native Windows application remains compatible. On the Pi,
+finish the recording and stop any manually launched engine with Ctrl+C
+before starting the systemd-managed engine (never own the camera twice).
+The existing NetworkManager profile must assign eth0 the static
+10.77.0.2/24 address; WLAN remains independent. Using the existing operator
+user preserves the saved camera calibration and access to installed models.
+
+```bash
+cd ~/JRMicroVision-edge
+git fetch origin
+git switch edge-device-setup
+git pull --ff-only
+cd edge
+sudo bash install_edge_service.sh
+sudo systemctl start jrcore-edgeai
+sudo systemctl status jrcore-edgeai --no-pager
+sudo journalctl -u jrcore-edgeai -b --grep='MicroVision pairing PIN:' -n 1 -o cat
+```
+
+Installation verifies model readability and the unit configuration, installs
+the fixed poweroff helper, but neither starts nor enables the engine.
+The service waits for the dedicated address, runs under the existing
+non-root operator, restarts on failure after 15 seconds, and gives the
+parent time to shut down its child processes. With the cable disconnected,
+it may retry until NetworkManager assigns the address. Systemd active does
+not mean the camera/Hailo are fully ready: check logs and live desktop.
+A new PIN is generated each engine invocation. Until the OLED arrives,
+retrieve the current PIN with the journal command above.
+
+After a successful connection and test recording, enable boot startup:
+
+```bash
+sudo systemctl enable jrcore-edgeai
+sudo systemctl is-enabled jrcore-edgeai
+# Only when no recording is active; SSH will disconnect:
+sudo reboot
+```
+
+After reconnecting, inspect service status, current boot log, and PIN.
+For normal maintenance, finish recordings before stopping/restarting:
+
+```bash
+sudo systemctl stop jrcore-edgeai
+sudo systemctl start jrcore-edgeai
+sudo journalctl -u jrcore-edgeai -b -n 60 --no-pager
+# Disable autostart when necessary:
+sudo systemctl disable --now jrcore-edgeai
+```
+
+OLED defaults to off. Once the SSD1306 128x64 display is verified and its I2C
+dependencies installed, edit /etc/jrcore-edgeai/service.env as root, change
+JRCORE_OLED=ssd1306, and restart the unit (not during recording).
+The installer preserves an existing service.env and camera profile.
+The service installation and physical start/reboot/poweroff still need
+acceptance testing on the actual Raspberry Pi; unit and software tests are
+not evidence of real camera or Hailo readiness.
+
 ## Ethernet traffic (v0.6.5)
 
 Status now includes system.ethernet, computed from eth0 RX/TX byte counter
