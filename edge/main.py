@@ -98,6 +98,8 @@ def run(cfg):
     stop=ctx.Event()
     record_gate=ctx.Event() if cfg.recording_enabled else None
     display_status=Slot(ctx,16*1024) if cfg.oled!="off" else None
+    camera_commands=Slot(ctx,4096) if cfg.recording_enabled else None
+    camera_state=Slot(ctx,16*1024) if cfg.recording_enabled else None
     main=(FrameRing(ctx,cfg.width*cfg.height*3//2,cfg.main_ring) if cfg.ai=="mesh"
           else Slot(ctx,cfg.width*cfg.height*3//2))
     low=Slot(ctx,cfg.preview_width*cfg.preview_height*3//2)
@@ -113,14 +115,14 @@ def run(cfg):
     if expression is not None: names.append("expression")
     stats={name:Stats(ctx) for name in names}
     jobs=[
-        ("capture",capture,(cfg,stop,main,low,stats["capture"])),
+        ("capture",capture,(cfg,stop,main,low,stats["capture"],camera_commands,camera_state)),
         ("preview",encode,(cfg,stop,low,preview,stats["preview"],True)),
         ("motion",motion,(cfg,stop,low,heat,stats["motion"])),
     ]
     if not cfg.no_archive: jobs.append(("jpeg4k",encode,(cfg,stop,main,archive,stats["jpeg4k"],False,record_gate)))
     if cfg.ai!="off": jobs.append(("hailo",inference,(cfg,stop,low,predictions,stats["hailo"],main)))
     if expression is not None: jobs.append(("expression",expression_worker,(cfg,stop,main,predictions,expression,stats["expression"])))
-    jobs.append(("network",serve,(cfg,stop,preview,archive,predictions,heat,stats,stats["network"],expression,record_gate,display_status)))
+    jobs.append(("network",serve,(cfg,stop,preview,archive,predictions,heat,stats,stats["network"],expression,record_gate,display_status,camera_commands,camera_state)))
     if display_status is not None:
         from oled_worker import oled_worker
         jobs.append(("oled",oled_worker,(cfg,stop,display_status,stats["oled"])))
