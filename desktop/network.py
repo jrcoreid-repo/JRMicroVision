@@ -17,6 +17,7 @@ class Decoded:
 class ConnectionResult:
     client: object | None
     error: str = ""
+    safe_shutdown: bool = False
 
 class PairAttempt:
     def __init__(self,url,pin):
@@ -29,17 +30,44 @@ class PairAttempt:
             client.pair(pin)
             info=client.info()
             if not info.get("version","").startswith("edge-v0.6."):
-                raise ValueError("Expected edge-v0.6.x recording protocol")
+                raise ValueError("Expected jrcore-edgeAI v0.6.x recording protocol")
             if info.get("preview_resolution")!=[1280,720]:
                 # Mock/dev accepts other 16:9 dimensions; UI reports actual geometry.
                 w,h=info.get("preview_resolution",(0,0))
                 if not (0<w<=1920 and 0<h<=1080 and w*9==h*16):
                     raise ValueError("Unsupported preview geometry")
-            self.result.put(ConnectionResult(client))
+            self.result.put(ConnectionResult(client,safe_shutdown=info.get("safe_shutdown") is True))
         except HTTPError as exc:
             self.result.put(ConnectionResult(None,{401:"PIN incorrect",429:"Too many attempts; wait 60 seconds",503:"Start the Pi with --recording-enabled"}.get(exc.code,f"Pairing failed (HTTP {exc.code})")))
         except Exception as exc:
             self.result.put(ConnectionResult(None,str(exc)[:180]))
+
+@dataclass(frozen=True)
+class ShutdownResult:
+    accepted: bool
+    message: str
+    uncertain: bool = False
+
+class ShutdownAttempt:
+    """One explicit authenticated request; never retry an ambiguous poweroff."""
+    def __init__(self,client):
+        self.result=Latest()
+        self.thread=threading.Thread(target=self.run,args=(client,),daemon=True,name="poweroff-request")
+        self.thread.start()
+    def run(self,client):
+        try:
+            reply=EdgeClient(client.url,client.token).post("/control/shutdown",{"confirm":"poweroff"})
+            if reply.get("state")!="queued":
+                self.result.put(ShutdownResult(False,"Poweroff response unknown. Check the Pi before restarting.",True))
+                return
+            self.result.put(ShutdownResult(True,"Poweroff queued. Wait for the Pi to finish shutdown before unplugging."))
+        except HTTPError as exc:
+            messages={401:"Pair again before requesting poweroff.",403:"Safe Shutdown requires direct Ethernet (10.77.0.1).",
+                      404:"Update jrcore-edgeAI to enable Safe Shutdown.",409:"Poweroff refused: active recorder or shutdown already pending.",
+                      503:"Poweroff helper unavailable. Check its Pi installation."}
+            self.result.put(ShutdownResult(False,messages.get(exc.code,"Poweroff status unknown. Check the Pi before restarting."),exc.code not in messages))
+        except Exception:
+            self.result.put(ShutdownResult(False,"Poweroff status unknown. Check the Pi before restarting.",True))
 
 class Receiver:
     def __init__(self,client):
