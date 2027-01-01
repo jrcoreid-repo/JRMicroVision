@@ -38,6 +38,9 @@ def main():
             wait(app,lambda:win.frame is not None and len(win.presented)>3)
             print("Paired and displayed",len(win.presented),"frames",flush=True)
             assert win.camera_controls
+            wait(app,lambda:bool(win.status.get("system",{}).get("ethernet")))
+            assert win.status["system"]["ethernet"]["reason"]=="mock"
+            assert win.net_rate.text()=="—"
             dialog=CameraDialog(win,win.client,win.camera_snapshot);dialog.show()
             wait(app,lambda:dialog.job is None and bool(dialog.controls))
             assert dialog.state["mock"] and dialog.controls["auto_exposure"].isChecked()
@@ -85,6 +88,7 @@ def main():
             assert not list(path.rglob("*720p*")) and not (path/"display").exists()
             assert not (path/"data/preview_frames.csv").exists()
             assert (path/"data/telemetry.csv").exists()
+            assert "ethernet_total_bps" in (path/"data/telemetry.csv").read_text().splitlines()[0]
             assert len((path/"data/camera_controls.csv").read_text().splitlines())>1
             assert m["source"]["camera"]["revision"]==4
             print("MOCK PASS",m["counts"],activity,flush=True)
