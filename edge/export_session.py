@@ -70,6 +70,8 @@ def export_csv(session):
         motion=writer("motion_heatmap.csv.gz",BASE+["changed_fraction","interval_ms"]+[f"cell_{y}_{x}" for y in range(18) for x in range(32)],True)
         telemetry=writer("telemetry.csv",["part","event_id","published_monotonic_ns","received_utc","cpu0","cpu1","cpu2","cpu3","cpu_avg_30_samples",
                                           "cpu_peak_30_samples","ram_used_mib","ram_total_mib","temperature_c","record_buffer_bytes","record_buffer_evicted"])
+        camera_keys=("auto_exposure","exposure_us","gain","ev","flicker_hz","auto_white_balance","red_gain","blue_gain","brightness","contrast","saturation","sharpness")
+        camera_log=writer("camera_controls.csv",["part","event_id","published_monotonic_ns","received_utc","revision","observed_frame_id","observed_sensor_ns","actual_exposure_us","actual_gain","actual_digital_gain","actual_colour_temp_k","actual_red_gain","actual_blue_gain","actual_frame_duration_us"]+["requested_"+k for k in camera_keys])
         stages=writer("stages.csv",["part","event_id","published_monotonic_ns","received_utc","stage","count","fps","fps_sustained","skipped","failures","last_ms","age_s","mbps","bytes"])
         latency=writer("pipeline_latency.csv",BASE+["stage","last_ms","mean_ms","p95_ms","samples"])
         gaps=writer("history_gaps.csv",["part","first_missing_event","last_missing_event","received_utc"])
@@ -113,6 +115,10 @@ def export_csv(session):
                     t=[p.name,rec["event_id"],rec["published_monotonic_ns"],rec["received_utc"]]
                     telemetry.writerow(t+[cpu.get(f"cpu{i}") for i in range(4)]+[s.get(k) for k in
                         ("cpu_avg_30_samples","cpu_peak_30_samples","ram_used_mib","ram_total_mib","temperature_c")]+[b.get("bytes"),b.get("evicted")])
+                    camera=d.get("camera")
+                    if isinstance(camera,dict):
+                        a=camera.get("actual") or {};requested=camera.get("settings") or {};gains=a.get("ColourGains") or [None,None]
+                        camera_log.writerow(t+[camera.get("revision"),a.get("frame_id"),a.get("sensor_ns"),a.get("ExposureTime"),a.get("AnalogueGain"),a.get("DigitalGain"),a.get("ColourTemperature"),*gains[:2],a.get("FrameDuration")]+[requested.get(k) for k in camera_keys])
                     for k,v in d.get("stages",{}).items():
                         stages.writerow(t+[k]+[v.get(field) for field in ("count","fps","fps_sustained","skipped","failures","last_ms","age_s","mbps","bytes")])
     temp.rename(dest)
