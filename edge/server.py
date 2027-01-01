@@ -44,6 +44,37 @@ def sysmetrics(previous):
     return result,now
 
 
+class EthernetTraffic:
+    """Rate from Linux eth0 network-device bytes, sampled in the status loop.
+
+    Counters cover the entire dedicated Ethernet interface, not Wi-Fi or
+    only MicroVision payloads. No sample is fabricated for mock or link down.
+    """
+    def __init__(self,path="/sys/class/net/eth0",mock=False,clock=time.monotonic):
+        self.path=Path(path);self.mock=mock;self.clock=clock;self.previous=None
+    def sample(self):
+        result={"interface":"eth0","source":"linux_netdev_bytes","available":False}
+        if self.mock:return dict(result,reason="mock")
+        try:
+            if int((self.path/"carrier").read_text())!=1:
+                self.previous=None
+                return dict(result,reason="link_down")
+            rx=int((self.path/"statistics/rx_bytes").read_text())
+            tx=int((self.path/"statistics/tx_bytes").read_text())
+            if min(rx,tx)<0:raise ValueError("negative counter")
+        except (OSError,ValueError):
+            self.previous=None
+            return dict(result,reason="unavailable")
+        now=self.clock();previous=self.previous;self.previous=(now,rx,tx)
+        if previous is None:return dict(result,reason="warming_up")
+        at,old_rx,old_tx=previous;dt=now-at
+        if not 0<dt<=5 or rx<old_rx or tx<old_tx:
+            return dict(result,reason="counter_reset_or_gap")
+        rx_bps=round(8*(rx-old_rx)/dt);tx_bps=round(8*(tx-old_tx)/dt)
+        return dict(result,available=True,rx_bps=rx_bps,tx_bps=tx_bps,
+                    total_bps=rx_bps+tx_bps,interval_s=round(dt,3))
+
+
 class Cache:
     def __init__(self):
         self.cv=Condition()
@@ -128,7 +159,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                 "mesh_preprocess","mesh_presence","mesh_min_px","mesh_margin","mesh_overlap","mesh_workers","main_ring",
                 "expression_fps","expression_min_px","expression_score_mode","motion_fps","motion_threshold","cv_threads","archive_fps","archive_jpeg_backend")},
             models={k:Path(getattr(cfg,k+"_model")).name for k in ("pose","face","mesh","expression")},
-            version="edge-v0.6.4",mock=cfg.mock,lease_active=lease.active(),safe_shutdown=poweroff.enabled,archive_preview=lease.archive_preview,camera_controls=camera_commands is not None,camera=read_state(camera_state))
+            version="edge-v0.6.5",mock=cfg.mock,lease_active=lease.active(),safe_shutdown=poweroff.enabled,archive_preview=lease.archive_preview,camera_controls=camera_commands is not None,camera=read_state(camera_state))
     page=Path(__file__).with_name("viewer.html").read_bytes()
     class Handler(BaseHTTPRequestHandler):
         protocol_version="HTTP/1.1"
@@ -315,6 +346,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
     thread.start()
     last=[0]*4; last_status=0.; last_stats={}; previous_cpu=cpu_ticks()
     cpu_history=deque(maxlen=30)
+    ethernet=EthernetTraffic(mock=cfg.mock)
     expr_latest=None;expr_last=0;status_seq=0;display_seq=0
     stage_history=deque(maxlen=31)
     try:
@@ -364,13 +396,14 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                         s["fps_sustained"]=round((s["count"]-old_counts[name])/(now-old_time),2)
                         s["fps_window_s"]=round(now-old_time,2)
                 system,previous_cpu=sysmetrics(previous_cpu)
+                system["ethernet"]=ethernet.sample()
                 if system["cpu_percent"]:
                     mean=sum(system["cpu_percent"].values())/len(system["cpu_percent"])
                     cpu_history.append(mean)
                     system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
                     system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.6.4",camera=read_state(camera_state),safe_shutdown=poweroff.enabled,recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive and (lease is None or lease.active()),archive_fps=cfg.archive_fps,archive_backend=cfg.archive_jpeg_backend,recording_active=lease.active() if lease else False,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
+                    cache.status=dict(version="edge-v0.6.5",camera=read_state(camera_state),safe_shutdown=poweroff.enabled,recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive and (lease is None or lease.active()),archive_fps=cfg.archive_fps,archive_backend=cfg.archive_jpeg_backend,recording_active=lease.active() if lease else False,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
                         stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
                         analysis=cache.analysis_summary)
