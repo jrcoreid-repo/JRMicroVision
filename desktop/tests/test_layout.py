@@ -23,7 +23,7 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(w.header_mode,0)
         self.assertFalse(w.windowIcon().isNull())
         self.assertFalse(hasattr(w,"logo"))
-        self.assertEqual(w.power.text(),"Safe Shutdown")
+        self.assertEqual(w.power.text(),"jrcore-edgeAI Shutdown")
         self.assertFalse(w.power.isEnabled())
         self.assertIsNot(w.power.parent(),w.rec.parent())
         self.assertIs(w.camera_settings.parent(),w.camera_tools)
