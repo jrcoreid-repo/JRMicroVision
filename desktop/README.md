@@ -32,6 +32,10 @@ installed. It remains compatible with existing jrcore-edgeAI v0.6.x devices.
   finished outputs. For a fresh analysis or audio changes, rename the
   analysis_results folder before reopening. If an export fails, preserve
   or rename its .partial/work outputs before retrying.
+- The live camera column now has a compact 66px native waveform/level monitor.
+  It draws only real bounded envelope/level snapshots from a future transport.
+  Without audio the status is "No audio stream", with an empty meter and no
+  animation, FFT, microphone capture, extra dependency or network request.
 - Audio ingestion is not yet enabled on the device. The Windows offline
   renderer accepts optional `part_XXXX/audio.wav` (PCM WAV) alongside
   `part_XXXX/audio.json` containing
