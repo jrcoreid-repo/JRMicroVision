@@ -725,6 +725,105 @@ and multi-hour recording remain **unvalidated**. Test a short consented
 session first, compare capture/jpeg4k/AI FPS, gaps and disk health to
 v0.4.4 before longer sessions.
 
+### Edge v0.5.1 — dual-resolution archive and opt-in interval face photos
+
+Update **both** Pi and laptop to `edge-v0.5.1` before running a session.
+Same commands as v0.5.0 above, replacing the branch name with v0.5.1,
+and using the new per-run recorder token. Keep `--recording-enabled`.
+The older v0.5.0 receiver does not understand the new preview event kind.
+
+The recorder now archives the existing 720p JPEG encoder output as
+`preview_720p.mkv` plus `preview_frames.csv`, alongside `clean_4k.mkv`
+and its independent index. No second preview encoder is started. This
+is the encoded clean preview source, **not a browser screen recording**:
+the viewer may display a subset due to matching/network timing. Each
+archive preserves its own source frame IDs, sensor_ns, PTS ms and JPEG
+offset/length, with actual dimensions in the manifest (normally
+3840x2160 and 1280x720). Both roll over using the same five-minute
+publication-clock segment. The byte budget remains 128 MiB by default
+for the combined recorder history, so adding preview bytes reduces
+retention time and increases LAN/disk traffic. UI shows each stream's
+saved frame count and ID gaps separately. Total saved MB includes both
+video streams. Data export adds a session-level `preview_frames.csv`.
+
+After Stop, choose render at 720p, 1080p, or both (the selectable default
+when auto-render is available). The 720p output reads the archived
+preview, and the 1080p output reads the clean full-resolution archive.
+Both use exact frame ID and sensor timestamp to draw pose/face/mesh
+geometry, leaving unmatched video clean. The outputs are
+`rendered_720p.mp4` and/or `rendered_1080p.mp4` per part. These are
+video overlays, not recordings of the entire web dashboard. No second
+inference run and no rendering during acquisition. Optional MP4 requires
+Pillow and FFmpeg; two renders will take longer than one.
+
+**Separate face photographs** are OFF by default. Select the separate
+participant-consent checkbox and a 5, 10, 30 or 60 second interval
+(default 10 seconds when enabled). The export happens locally **after
+recording** using the original full-resolution JPEG and same-frame
+face boxes, never a downscaled preview or stale detection. At each tick
+it samples all eligible face boxes in the first available exact matched
+observation; ticks are at least the selected interval apart. Faces
+smaller than 64 source pixels on the short side are skipped; crops have
+no added margin, are resized only downward to max 512 pixels on the
+long edge, and are encoded as JPEG. Photos appear in
+`face_samples/part_XXXX/frame_N_face_N.jpg`, with `face_samples/index.csv`
+(frame, sensor time, temporary track ID if available, detection score,
+pixel bounds, saved dimensions and filename) and `summary.json`.
+A new face appearing between ticks is not guaranteed a photograph.
+The interval is global, not per identity, and there is no face
+recognition, persistent identity or emotion labeling. Pillow alone is
+needed for photos. Both general recording consent and explicit
+separate photo-export consent are required; the choice is stored in the
+session manifest. Do not share identifiable images beyond the consented
+research purpose; keep them outside the repo. Old sessions cannot
+retroactively export photos using this command if the photo-export
+option was not recorded at Start.
+
+```text
+SESSION/
+  part_0001/
+    clean_4k.mkv
+    frames.csv
+    preview_720p.mkv
+    preview_frames.csv
+    events.jsonl
+    rendered_720p.mp4         # optional
+    rendered_1080p.mp4        # optional
+  part_0002/ ...
+  data/
+    frames.csv
+    preview_frames.csv
+    ...                     # all v0.5.0 CSV data
+  face_samples/             # only if separately enabled at Start
+    index.csv
+    summary.json
+    part_0001/frame_000000011_face_000.jpg
+```
+
+The recording remains usable independently of postprocessing; a failed
+postprocessing stage leaves originals intact. For offline re-export
+after solving a dependency/storage problem:
+
+```powershell
+py -3 export_session.py "D:\MicroVision_Records\SESSION_FOLDER" --render --render-preview --face-samples
+```
+
+Omit any unwanted flags. The `--face-samples` flag requires the original
+session manifest to have opted into the photographs. CSV is always
+exported. Completed outputs are not overwritten; preserve/remove partial
+outputs deliberately before retrying. Recording or derived photo/video
+content must not be checked into the repository.
+
+Tests: 49 Python tests passed (4 real OpenCV skipped), Node viewer
+regressions passed. Synthetic frame/metadata test verified exact JPEG
+offsets, preview index, consent rejection, 10-second photos across
+parts, exclusion of small/mismatched boxes, and H.264 output from the
+preview archive. Mock HTTP test captured 107 frames in each video
+stream over two parts, with zero known video/event gaps, and generated
+four valid MP4 files. The physical Raspberry Pi 4K/720p concurrent
+archive, Hailo workload, real Windows visual layout, and long-duration
+performance remain to be tested.
+
 ### Phase 3 — laptop archive (legacy client)
 
 Copy only `edge/record_client.py` to a Windows laptop with Python 3 or clone the repository there. No pip dependencies for this client.
