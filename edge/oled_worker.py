@@ -21,7 +21,7 @@ def oled_worker(cfg,stop,status,stats):
         start=time.monotonic()
         item=status.get(seq)
         if item:seq=item[0];data=json.loads(item[2])
-        lines=["JR-CORE MicroVision",f"PIN: {cfg.record_pin or '------'}",cfg.host,
+        lines=["jrcore-edgeAI",f"PIN: {cfg.record_pin or '------'}",cfg.host,
                f"Cam {fmt('capture')} AI {fmt('ai')}",f"CPU {fmt('temp')} C", "REC ACTIVE" if data.get("recording") else "LIVE / IDLE"]
         if cfg.oled=="mock" and lines!=previous:print("OLED | "+" | ".join(lines),flush=True)
         if display is not None:
