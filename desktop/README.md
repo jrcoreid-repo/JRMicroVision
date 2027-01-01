@@ -53,11 +53,13 @@ installed. It remains compatible with existing jrcore-edgeAI v0.6.x devices.
   `report_previous_NNN` and upgraded without rerendering existing MP4s.
   To regenerate a current report after changing its source sidecars, rename
   only `analysis_results/report` and run report-only mode again.
-- The live camera column now has a compact 66px native waveform/level monitor.
+- The live camera column now has a compact 49px native waveform/level monitor.
   It draws only real bounded envelope/level snapshots from a future transport.
-  Without audio the status is "No audio stream", with an empty meter and no
+  A small Audio Signal label replaces the header, with source state in the
+  tooltip/settings dialog. Without audio the meter is empty and there is no
   animation, FFT, microphone capture, extra dependency or network request.
   The dark mixer-style monitor matches the video surface; Audio settings
+  sits next to Camera settings with a matching adjustment icon and
   exposes a disabled gain-control design until the device reports an
   actual supported gain and provides an acknowledged control API. No
   fake applied gain, raw PCM alteration or automatic gain control.
