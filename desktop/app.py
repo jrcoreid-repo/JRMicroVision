@@ -18,7 +18,7 @@ from widgets import VideoWidget, FacesWidget, fmt
 from camera_settings import CameraDialog
 import brand
 
-VERSION="0.1.4"
+VERSION="0.1.5"
 
 STYLE="""
 QWidget { font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 13px; color: #182a30; }
@@ -32,7 +32,14 @@ QPushButton { border:1px solid #cddad7; border-radius:6px; background:white; pad
 QPushButton:hover { background:#e9f5f1; border-color:#168675; }
 QPushButton:checked { background:#dcefe9; border-color:#168675; color:#126b5a; }
 QPushButton#primary { background:#168675; color:white; border-color:#168675; font-weight:600; }
+QPushButton#primary:disabled { color:#a1abaa; background:#e9edec; border-color:#dee5e4; }
 QPushButton#danger { color:#ba4e49; }
+QPushButton#power { color:#a84940; border:1px solid #e1c6c2; background:#fffafa; }
+QPushButton#power:hover { background:#fcebe8; border-color:#ba4e49; }
+QPushButton#power:disabled { background:#f4f7f6; color:#a1abaa; border-color:#dbe3e2; }
+QFrame#overlayGroup { background:#edf3f1; border:1px solid #dbe3e2; border-radius:8px; }
+QFrame#overlayGroup QPushButton { padding:5px 7px; border-radius:5px; }
+QFrame#cameraTools QPushButton { padding:6px 8px; }
 QPushButton:disabled { color:#a1abaa; background:#e9edec; border-color:#dee5e4; }
 QLineEdit,QComboBox,QSpinBox { border:1px solid #cddad7; border-radius:6px; background:white; padding:5px 8px; }
 QCheckBox { spacing:7px; }
@@ -48,10 +55,53 @@ def label(value,name=None):
     w=W.QLabel(value)
     if name:w.setObjectName(name)
     return w
-def button(value,name=None,check=False):
+def control_icon(kind,color="#526b6b"):
+    """Small native vector glyphs, rasterized once; no web fonts or extra dependencies."""
+    px=G.QPixmap(32,32);px.fill(Qt.transparent)
+    p=G.QPainter(px);p.setRenderHint(G.QPainter.Antialiasing);p.scale(2,2)
+    pen=G.QPen(G.QColor(color),1.35);pen.setCapStyle(Qt.RoundCap);pen.setJoinStyle(Qt.RoundJoin);p.setPen(pen)
+    def line(a,b,c,d):p.drawLine(C.QPointF(a,b),C.QPointF(c,d))
+    def rect(x,y,w,h):p.drawRect(C.QRectF(x,y,w,h))
+    def circle(x,y,r):p.drawEllipse(C.QPointF(x,y),r,r)
+    if kind=="pose":
+        circle(8,2.8,1.6);line(8,5,8,10);line(3,7,8,5.5);line(8,5.5,13,7);line(8,10,4.5,14);line(8,10,11.5,14)
+    elif kind=="face":
+        for x,y,dx,dy in ((2,2,1,1),(14,2,-1,1),(2,14,1,-1),(14,14,-1,-1)):
+            line(x,y,x+3*dx,y);line(x,y,x,y+3*dy)
+        circle(5.5,6.2,.55);circle(10.5,6.2,.55);p.drawArc(C.QRectF(5,7,6,5),200*16,140*16)
+    elif kind=="mesh":
+        points=((8,2),(2.5,5),(2.5,11),(8,14),(13.5,11),(13.5,5),(8,8))
+        for i in range(6):
+            a=points[i];b=points[(i+1)%6];line(*a,*b);line(*a,*points[6])
+        for x,y in points:circle(x,y,.5)
+    elif kind=="heat":
+        for x,y,r in ((8,8,5.6),(8,8,3.6),(8,8,1.5)):circle(x,y,r)
+    elif kind=="camera":
+        # Three adjustment sliders.
+        for y,x in ((3.5,6),(8,10),(12.5,5)):
+            line(2,y,x-1.6,y);line(x+1.6,y,14,y);circle(x,y,1.5)
+    elif kind=="full":
+        for x,y,dx,dy in ((2,2,1,1),(14,2,-1,1),(2,14,1,-1),(14,14,-1,-1)):
+            line(x,y,x+4*dx,y);line(x,y,x,y+4*dy)
+    elif kind=="record":
+        p.setBrush(G.QColor(color));circle(8,8,4.5)
+    elif kind=="stop":
+        p.setBrush(G.QColor(color));rect(4,4,8,8)
+    elif kind=="power":
+        line(8,1.7,8,8);p.drawArc(C.QRectF(2.4,2.4,11.2,11.2),125*16,290*16)
+    elif kind=="link":
+        p.drawRoundedRect(C.QRectF(2,5,6,6),1.5,1.5);p.drawRoundedRect(C.QRectF(8,5,6,6),1.5,1.5);line(6,8,10,8)
+    elif kind=="folder":
+        p.drawRoundedRect(C.QRectF(1.7,5,12.6,8),1,1);line(2,5,2,3);line(2,3,6,3);line(6,3,8,5)
+    p.end()
+    px.setDevicePixelRatio(2);return G.QIcon(px)
+def button(value,name=None,check=False,icon=None):
     w=W.QPushButton(value)
     if name:w.setObjectName(name)
     w.setCheckable(check)
+    if icon:
+        w.setIcon(control_icon(icon,"#ffffff" if name=="primary" else "#a84940" if name in ("danger","power") else "#526b6b"))
+        w.setIconSize(C.QSize(15,15))
     return w
 def surface():
     frame=W.QFrame();frame.setObjectName("surface");return frame
@@ -167,16 +217,16 @@ class Window(W.QMainWindow):
         self.address=W.QLineEdit(url);self.address.setPlaceholderText("jrcore-edgeAI address");self.address.setFixedWidth(205)
         self.pin=W.QLineEdit();self.pin.setEchoMode(W.QLineEdit.Password);self.pin.setMaxLength(6)
         self.pin.setPlaceholderText("6-digit PIN");self.pin.setFixedWidth(104);self.pin.setValidator(G.QRegularExpressionValidator(C.QRegularExpression("[0-9]{6}"),self.pin))
-        self.connect=button("Connect","primary");self.connect.clicked.connect(self.toggle_connect);self.pin.returnPressed.connect(self.toggle_connect)
+        self.connect=button("Connect","primary",icon="link");self.connect.clicked.connect(self.toggle_connect);self.pin.returnPressed.connect(self.toggle_connect)
         bar.addWidget(self.address);bar.addWidget(self.pin);bar.addWidget(self.connect)
         self.device_hint=label("","muted");self.device_hint.hide();bar.addWidget(self.device_hint)
         self.actions_group=W.QWidget();actions=W.QHBoxLayout(self.actions_group);actions.setContentsMargins(0,0,0,0);actions.setSpacing(6)
         self.session_label=ElideLabel("No active session");actions.addWidget(self.session_label,1)
-        self.rec=button("Start recording","primary");self.rec.clicked.connect(self.record_start);self.rec.setEnabled(False)
-        self.stop_rec=button("Stop","danger");self.stop_rec.clicked.connect(self.record_stop);self.stop_rec.setEnabled(False)
-        self.power=button("Safe Shutdown","danger");self.power.clicked.connect(self.request_shutdown);self.power.setEnabled(False)
+        self.rec=button("Start recording","primary",icon="record");self.rec.clicked.connect(self.record_start);self.rec.setEnabled(False)
+        self.stop_rec=button("Stop","danger",icon="stop");self.stop_rec.clicked.connect(self.record_stop);self.stop_rec.setEnabled(False)
+        self.power=button("Safe Shutdown","power",icon="power");self.power.clicked.connect(self.request_shutdown);self.power.setEnabled(False)
         self.power.setToolTip("Pair with a shutdown-enabled jrcore-edgeAI first.")
-        actions.addWidget(self.rec);actions.addWidget(self.stop_rec);actions.addWidget(self.power)
+        actions.addWidget(self.rec);actions.addWidget(self.stop_rec)
         self.header_grid.addWidget(self.connection_group,0,0);self.header_grid.addWidget(self.actions_group,0,1)
         body.addWidget(panel)
         # Slim inline jrcore-edgeAI and desktop metrics.
@@ -197,12 +247,17 @@ class Window(W.QMainWindow):
         # Adjustable wide workspace, turns into a vertical workspace on narrow screens.
         self.splitter=W.QSplitter(Qt.Horizontal);self.splitter.setChildrenCollapsible(False);self.splitter.setHandleWidth(5)
         self.camera_panel=W.QWidget();camera=W.QVBoxLayout(self.camera_panel);camera.setContentsMargins(0,0,0,0);camera.setSpacing(5)
-        tool=W.QHBoxLayout();tool.setSpacing(4);tool.addWidget(label("Live camera","section"));tool.addStretch();self.layers={}
-        for k,name,on in (("pose","Pose",True),("face","Face",True),("mesh","Mesh",True),("heat","Heatmap",False)):
-            b=button(name,check=True);b.setChecked(on);b.toggled.connect(self.apply_layers);tool.addWidget(b);self.layers[k]=b
-        self.camera_settings=button("Camera settings");self.camera_settings.clicked.connect(self.open_camera_settings);self.camera_settings.setEnabled(False);tool.addWidget(self.camera_settings)
-        self.full=button("Fullscreen");self.full.clicked.connect(self.toggle_fullscreen);tool.addWidget(self.full)
-        camera.addLayout(tool);self.video=VideoWidget(self.painted);camera.addWidget(self.video,1)
+        tool=W.QHBoxLayout();tool.setSpacing(8);self.layers={}
+        self.overlay_group=W.QFrame();self.overlay_group.setObjectName("overlayGroup")
+        overlays=W.QHBoxLayout(self.overlay_group);overlays.setContentsMargins(3,2,3,2);overlays.setSpacing(3)
+        for k,name,on,hint in (("pose","Pose",True,"Body skeleton"),("face","Face",True,"Face detection and geometry"),("mesh","Mesh",True,"Dense facial landmarks"),("heat","Heatmap",False,"Image-space motion heatmap")):
+            b=button(name,check=True,icon=k);b.setToolTip(hint);b.setAccessibleName(hint);b.setChecked(on);b.toggled.connect(self.apply_layers);overlays.addWidget(b);self.layers[k]=b
+        tool.addWidget(self.overlay_group);tool.addStretch(1)
+        self.camera_tools=W.QFrame();self.camera_tools.setObjectName("cameraTools")
+        tools=W.QHBoxLayout(self.camera_tools);tools.setContentsMargins(0,0,0,0);tools.setSpacing(4)
+        self.full=button("",icon="full");self.full.setAccessibleName("Fullscreen");self.full.setToolTip("Fullscreen");self.full.clicked.connect(self.toggle_fullscreen);tools.addWidget(self.full)
+        self.camera_settings=button("Camera settings",icon="camera");self.camera_settings.setAccessibleName("Camera settings");self.camera_settings.clicked.connect(self.open_camera_settings);self.camera_settings.setEnabled(False);tools.addWidget(self.camera_settings)
+        tool.addWidget(self.camera_tools);camera.addLayout(tool);self.video=VideoWidget(self.painted);camera.addWidget(self.video,1)
         self.frame_info=ElideLabel("No live frame");camera.addWidget(self.frame_info)
         self.face_panel=W.QWidget();faces_layout=W.QVBoxLayout(self.face_panel);faces_layout.setContentsMargins(4,0,0,0);faces_layout.setSpacing(5)
         row=W.QHBoxLayout();row.addWidget(label("Face activity","section"));row.addStretch();self.face_count=label("0 detected","muted");row.addWidget(self.face_count);faces_layout.addLayout(row)
@@ -217,8 +272,8 @@ class Window(W.QMainWindow):
         self.splitter.splitterMoved.connect(self.splitter_moved)
         # A single status line replaces the separate long session-path row.
         self.notice=ElideLabel("Enter the 6-digit PIN shown on jrcore-edgeAI.")
-        self.open_folder=button("Open session folder");self.open_folder.hide();self.open_folder.clicked.connect(self.show_folder)
-        footer=W.QHBoxLayout();footer.setSpacing(6);footer.addWidget(self.notice,1);footer.addWidget(self.open_folder)
+        self.open_folder=button("Open session folder",icon="folder");self.open_folder.hide();self.open_folder.clicked.connect(self.show_folder)
+        footer=W.QHBoxLayout();footer.setSpacing(6);footer.addWidget(self.notice,1);footer.addWidget(self.open_folder);footer.addSpacing(12);footer.addWidget(self.power)
         body.addLayout(footer)
         self.timer=C.QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(33)
         self.last_metrics=0.
@@ -255,7 +310,7 @@ class Window(W.QMainWindow):
         if wide!=self._split_mode:
             self._split_mode=wide;self._split_manual=False
             self.splitter.setOrientation(Qt.Horizontal if wide else Qt.Vertical)
-            self.camera_panel.setMinimumSize(480 if wide else 0,180)
+            self.camera_panel.setMinimumSize(max(480,self.overlay_group.sizeHint().width()+self.camera_tools.sizeHint().width()+12) if wide else 0,180)
             self.face_panel.setMinimumSize(300 if wide else 0,140)
         if not self._split_manual:
             if wide:
