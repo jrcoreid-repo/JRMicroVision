@@ -1,11 +1,16 @@
-# JR-CORE MicroVision Desktop v0.1.4
+# JR-CORE MicroVision Desktop v0.1.5
 
 Native Qt operator console for the Raspberry Pi / Hailo jrcore-edgeAI v0.6.x protocol.
 Compact workspace update to the experimental native desktop, not a finished Windows release.
 No WebView2, Chromium, browser tabs, local web server, or AI model execution
 on the laptop. The existing browser dashboard remains available for debugging.
 
-## Compact workspace (v0.1.4)
+## Compact workspace (v0.1.5)
+
+Overlay toggles are grouped at the left of live video; fullscreen and camera
+settings are at the right. Recording controls remain in the session header.
+Safe Shutdown is isolated at the bottom-right; its existing confirmation and
+authorization are unchanged. Native vector icons require no extra packages.
 
 - Wide windows use a resizable side-by-side live camera and face activity panel.
   Drag the splitter to choose a bigger camera or wider/auto-wrapping face grid.
@@ -59,7 +64,7 @@ on the laptop. The existing browser dashboard remains available for debugging.
 
 Safe Shutdown requires jrcore-edgeAI v0.6.1 or later. Update to v0.6.2
 for source-only recording without redundant preview traffic. Update to
-v0.6.3 for live camera controls. Stop the old
+v0.6.4 for live camera controls. Stop the old
 engine with Ctrl+C (finish any recording first), then update the **same**
 branch on both machines. The one-time root installer adds a fixed systemd
 poweroff helper and exact sudoers command for the non-root engine account;
@@ -70,7 +75,7 @@ compatible with v0.6.0, but Safe Shutdown is unavailable.
 ```bash
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.4
+git switch desktop-v0.1.5
 git pull --ff-only
 cd edge
 # Only if not installed previously:
@@ -86,7 +91,7 @@ The Pi's raw archive is an unannotated 4K JPEG-derived stream, sampled at 10
 FPS by default; capture and AI remain targeted at 15 FPS. With recording
 inactive, the 4K encoder should remain idle.
 
-### Camera settings (v0.1.4)
+### Camera settings (v0.1.5)
 
 Pair normally and click Camera settings next to the live camera toolbar.
 The dialog reads supported control ranges from the configured camera, not
@@ -102,8 +107,12 @@ effect of a control on the very next frame.
 - EV compensation in auto mode; optional 50/60 Hz anti-flicker in auto mode.
 - Auto white balance or manual red/blue gains (when supported).
 - Brightness, contrast, saturation and sharpness.
-- Auto/defaults stages the camera's reported default settings; Apply sends
-  them. Settings are volatile for the current engine run, not saved across boot.
+- Apply is temporary. Save as default applies the staged values and saves
+  the startup calibration on the device, not the laptop. Reboot/restart
+  reloads that profile; moving to another classroom only requires recalibration.
+- Auto / defaults stages the camera defaults without deleting the profile.
+  Restore defaults asks for confirmation, resets camera controls and removes
+  the startup calibration. It never deletes research recordings.
 - Manual shutter is bounded by both the camera control range and the fixed
   frame period minus 1 ms, so frame-duration configuration is never changed.
   Not every requested exposure is attainable; inspect actual metadata.
@@ -153,7 +162,7 @@ Use PowerShell in the existing repository clone:
 ```powershell
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.4
+git switch desktop-v0.1.5
 git pull --ff-only
 cd desktop
 py -3 -m venv .venv-desktop
