@@ -22,3 +22,17 @@ class RenderTests(unittest.TestCase):
         b=c.compose(Decoded(pkt,image),Layers(heat=True),({"frame_id":11,"grid":[[.4]]},10),10.2)
         self.assertTrue(a.heat_applied);self.assertFalse(b.heat_applied)
         self.assertNotEqual(a.image.pixel(0,0),image.pixel(0,0));self.assertEqual(b.image.pixel(0,0),image.pixel(0,0))
+
+    def test_head_axes_exact_frame_and_toggle(self):
+        image=QtGui.QImage(640,360,QtGui.QImage.Format_RGB32);image.fill(QtGui.QColor("#263238"))
+        hp=dict(frame_id=10,sensor_ns=100,mode="approximate",status="ok",pitch_deg=0,yaw_deg=10,roll_deg=0,
+                axes=[[.5,.5],[.6,.5],[.5,.6],[.45,.45]])
+        pkt=Packet(10,100,b"",{"faces":[{"head_pose":hp}]},time.monotonic())
+        c=Composer();layers=Layers(False,False,False,False,True)
+        drawn=c.compose(Decoded(pkt,image),layers).image
+        self.assertNotEqual(drawn.pixel(350,180),image.pixel(350,180))
+        clean=c.compose(Decoded(pkt,image),Layers(False,False,False,False,False)).image
+        self.assertEqual(clean.pixel(350,180),image.pixel(350,180))
+        hp["frame_id"]=9
+        stale=c.compose(Decoded(pkt,image),layers).image
+        self.assertEqual(stale.pixel(350,180),image.pixel(350,180))
