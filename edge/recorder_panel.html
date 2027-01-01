@@ -7,17 +7,23 @@
 .rec-actions{display:flex;gap:5px;margin-left:auto}.rec-actions button{border-color:var(--line);font-size:12px;padding:5px 12px}
 .rec-actions button:first-child:not(:disabled){background:#168b77;color:#fff;border-color:#168b77}.rec-actions button:last-child:not(:disabled){color:#b53c46;border-color:#e9b7bb}
 .recorder button:disabled{cursor:default;opacity:.45}.recorder-settings{font-size:11px;color:var(--muted)}
-.recorder-settings label{display:inline-flex;align-items:center;gap:4px}.recorder-settings select{font:inherit;border:1px solid var(--line);border-radius:4px;padding:4px;background:var(--surface);color:var(--text)}
+.recorder details{border-top:1px solid var(--line);padding-top:7px}.recorder summary{font-size:12px;cursor:pointer;color:var(--muted);margin-bottom:7px}.recorder input[type=password]{width:100px;padding:6px 8px;border:1px solid var(--line);border-radius:5px;letter-spacing:.15em}.recorder [hidden]{display:none!important}.recorder-settings label{display:inline-flex;align-items:center;gap:4px}.recorder-settings select{font:inherit;border:1px solid var(--line);border-radius:4px;padding:4px;background:var(--surface);color:var(--text)}
 #recMessage{font-size:11px;color:var(--muted);overflow-wrap:anywhere;margin:0}#recMessage:empty{display:none}
 </style>
 <section class="recorder" aria-label="Local session recorder">
- <div class="recorder-main">
+ <form id="recPair" class="recorder-main">
+   <strong>Connect device</strong><label>6-digit PIN <input id="recPin" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="off" aria-label="Device PIN"></label>
+   <button type="submit">Connect</button>
+ </form>
+ <div class="recorder-main" id="recControls" hidden>
   <strong>Session recorder</strong><span id="recState" class="rec-status" role="status">CONNECTING</span>
   <div class="rec-metrics"><span id="recTime">00:00</span><span id="recPart">0 parts</span><span id="recBytes">0 MB</span><span id="recFrames">4K 0 · 720p 0</span><span id="recGap">0 gaps</span></div>
-  <div class="rec-actions"><button id="recStart" disabled>Start recording</button><button id="recStop" disabled>Stop</button></div>
+  <div class="rec-actions"><button id="recStart" disabled>Start recording</button><button id="recStop" disabled>Stop</button><button id="recDisconnect">Disconnect</button></div>
  </div>
+ <details id="recSettings" hidden><summary>Recording settings &amp; consent</summary>
  <div class="recorder-settings">
   <label>Split every <select id="recDuration"><option value="60">1 min</option><option value="300" selected>5 min</option><option value="600">10 min</option><option value="900">15 min</option></select></label>
+  <label><input type="checkbox" id="recDisplay" checked> Save live drawn preview</label>
   <label><input type="checkbox" id="recRender" disabled> Auto-render MP4</label>
   <label>Render <select id="recRenderMode" disabled><option value="preview">720p</option><option value="full">1080p</option><option value="both" selected>720p + 1080p</option></select></label>
   <label><input type="checkbox" id="recConsent"> Participants consented to recording</label>
@@ -26,6 +32,7 @@
   <label><input type="checkbox" id="recPhotos" disabled> Participants also consented to separate face photos</label>
   <label>Photo interval <select id="recPhotoInterval" disabled><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option><option value="60">60 s</option></select></label>
  </div>
+ </details>
  <p id="recMessage" aria-live="polite"></p>
 </section>
 <script>
@@ -35,18 +42,20 @@
  let state={state:"connecting"},busy=false,failed="",first=true;
  function show(){
   const running=active.has(state.state),s=state.state;
+  el("recPair").hidden=!!state.paired;el("recControls").hidden=!state.paired;el("recSettings").hidden=!state.paired;
+  el("recDisplay").disabled=running;
   el("recState").textContent=s;el("recState").dataset.state=s;
   const t=Math.floor(state.elapsed_s||0);
   el("recTime").textContent=String(Math.floor(t/60)).padStart(2,"0")+":"+String(t%60).padStart(2,"0");
   el("recPart").textContent=(state.parts||0)+" parts";
   el("recBytes").textContent=((state.bytes||0)/1e6).toFixed(1)+" MB";
-  el("recFrames").textContent="4K "+(state.frames||0)+" · 720p "+(state.preview_frames||0);
-  el("recGap").textContent=(state.history_missing||0)+" event gaps · "+(state.video_id_gaps||0)+" 4K gaps · "+(state.preview_id_gaps||0)+" 720p gaps";
-  el("recStart").disabled=busy||running||!el("recConsent").checked||s==="connecting";
+  el("recFrames").textContent="4K "+(state.frames||0)+" · 720p "+(state.preview_frames||0)+" · Drawn "+(state.display_frames||0);
+  el("recGap").textContent=(state.history_missing||0)+" event gaps · "+(state.video_id_gaps||0)+" 4K source skips · "+(state.preview_id_gaps||0)+" 720p gaps";
+  el("recStart").disabled=busy||running||!state.paired||s==="connecting";
   el("recStop").disabled=busy||!["starting","recording","reconnecting"].includes(s);
-  el("recDuration").disabled=running;el("recConsent").disabled=running;
+  el("recDisconnect").disabled=running||busy;el("recDuration").disabled=running;el("recConsent").disabled=running;
   el("recRender").disabled=running||!state.render_available;
-  if(first&&s!=="connecting"){el("recRender").checked=!!state.render_available;first=false}
+  if(first&&s!=="connecting"){el("recRender").checked=false;first=false}
   el("recRenderMode").disabled=running||!state.render_available||!el("recRender").checked;
   el("recPhotos").disabled=running||!state.photos_available;
   el("recPhotoInterval").disabled=running||!state.photos_available||!el("recPhotos").checked;
@@ -67,8 +76,26 @@
  }
  el("recConsent").addEventListener("change",show);
  el("recPhotos").addEventListener("change",show);el("recRender").addEventListener("change",show);
- el("recStart").addEventListener("click",()=>action("start",{segment_seconds:Number(el("recDuration").value),render:el("recRender").checked&&!el("recRender").disabled,render_mode:el("recRenderMode").value,consent:el("recConsent").checked,face_sample_seconds:el("recPhotos").checked&&!el("recPhotos").disabled?Number(el("recPhotoInterval").value):0,face_sample_consent:el("recPhotos").checked}));
+ el("recPair").addEventListener("submit",e=>{e.preventDefault();action("pair",{pin:el("recPin").value}).then(()=>{el("recPin").value="";if(state.paired)el("recSettings").open=true})});
+ el("recStart").addEventListener("click",()=>{if(!el("recConsent").checked){el("recSettings").open=true;el("recConsent").focus();failed="Confirm consent in settings before recording.";show();return}action("start",{display_capture:el("recDisplay").checked,segment_seconds:Number(el("recDuration").value),render:el("recRender").checked&&!el("recRender").disabled,render_mode:el("recRenderMode").value,consent:el("recConsent").checked,face_sample_seconds:el("recPhotos").checked&&!el("recPhotos").disabled?Number(el("recPhotoInterval").value):0,face_sample_consent:el("recPhotos").checked})});
+ el("recDisconnect").addEventListener("click",()=>action("disconnect",{}));
  el("recStop").addEventListener("click",()=>action("stop",{}));
+ let sending=false;
+ const composite=document.createElement("canvas");composite.width=1280;composite.height=720;
+ const compositeCtx=composite.getContext("2d",{alpha:false});
+ window.addEventListener("microvision-frame",e=>{
+  if(sending||state.state!=="recording"||!state.outputs?.display_capture||!state.session_id)return;
+  const h=e.detail,v=el("view"),o=el("overlay");
+  if(v.width!==1280||v.height!==720||!Number.isSafeInteger(h.sensor_ns))return;
+  const session=state.session_id;
+  sending=true;compositeCtx.drawImage(v,0,0);compositeCtx.drawImage(o,0,0);
+  composite.toBlob(async blob=>{
+   try{if(blob&&state.session_id===session&&state.state==="recording"){
+    const q=new URLSearchParams({session,frame_id:String(h.frame_id),sensor_ns:String(h.sensor_ns)});
+    const r=await fetch("/recorder/display?"+q,{method:"POST",headers:{"Content-Type":"image/jpeg"},body:blob});if(!r.ok)throw Error("Drawn preview save failed");}
+   }catch(e){failed=e.message;show()}finally{sending=false}
+  },"image/jpeg",.85);
+ });
  refresh();setInterval(refresh,1000);
 })();
 </script>
