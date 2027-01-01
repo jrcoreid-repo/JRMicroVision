@@ -18,7 +18,7 @@ class OfflineTests(unittest.TestCase):
                 events.append((dict(run_id="a",event_id=idx,kind=kind,source_seq=seq,sensor_ns=ts,published_monotonic_ns=ts+idx),
                                payload if isinstance(payload,bytes) else json.dumps(payload).encode()))
             add("video",n,jpg)
-            add("analysis",n,dict(frame_id=n,sensor_ns=ts,poses=[],faces=[dict(track_id=3,box=[0,0,.9,.9],mesh_status="small",activity={"eye_opening_pct":15})]))
+            add("analysis",n,dict(frame_id=n,sensor_ns=ts,poses=[],faces=[dict(track_id=3,box=[0,0,.9,.9],mesh_status="small",activity={"eye_opening_pct":15},head_pose=dict(frame_id=n,sensor_ns=ts,status="ok",mode="approximate",pitch_deg=2,yaw_deg=-5,roll_deg=1,axes=[[.5,.5],[.6,.5],[.5,.6],[.45,.45]]))]))
             add("expression",n,dict(results={"3":dict(frame_id=n,sensor_ns=ts,scores=[.1,.1,.1,.4,.1,.1,.1],score_mode="logits")}))
         class Client:
             def info(self):return dict(run_id="a",latest=0,sources={},resolution=[160,96],fps=10,archive_fps=10)
@@ -56,6 +56,8 @@ class OfflineTests(unittest.TestCase):
             self.assertTrue((report/"classroom_minutes.csv").is_file())
             self.assertTrue((report/"audio_levels.csv").is_file())
             self.assertTrue((report/"charts"/"track_0001_expression.svg").is_file())
+            self.assertTrue((report/"charts"/"track_0001_head_pose.svg").is_file())
+            self.assertTrue((session/"data"/"head_pose.csv").is_file())
             self.assertEqual(json.loads((report/"summary.json").read_text())["temporary_track_ids"],1)
             if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):return
             job=AnalysisJob(session,True);job.thread.join(60)
