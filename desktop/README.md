@@ -227,10 +227,17 @@ This outputs dist/JRMicroVision.exe. The build checks bundled application
 startup, Pillow and FFmpeg availability. FFmpeg is needed only for optional
 post-session MP4 exports. No Git, Python, Pillow, browser or WebView runtime
 is required for the end user of a correctly built and tested package.
-Native Windows packaging, antivirus compatibility, signing, installer,
-dependency license review and low-end target-machine verification remain
-pending. No Windows binary was built in the headless Linux development
-environment. Build dependencies should be pinned after Windows testing.
+The Windows beta release branch adds an Inno Setup per-user x64 installer.
+From a Windows machine with Python 3.12 and Inno Setup 6 available, run
+`powershell -ExecutionPolicy Bypass -File .\build_installer.ps1`.
+The GitHub Actions workflow on `release/windows-v0.1.9` builds it, checks
+the packaged and installed app startup and uninstall, and publishes a beta
+release with a SHA-256 checksum only after those checks pass.
+See https://github.com/jrcoreid-repo/JRMicroVision/releases for the installer.
+The beta is unsigned. Actual target-laptop capture/recording tests,
+antivirus compatibility and redistribution/license review before wider
+deployment remain necessary. Exact build dependency versions and available
+third-party notices are included.
 
 ## Session files
 
