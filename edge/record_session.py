@@ -1,5 +1,7 @@
 """Laptop-side bounded recording. Standard library only during acquisition."""
 import csv
+import http.client
+import io
 import json
 import os
 import shutil
@@ -10,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from record_protocol import MAX_PACKET, read_packet
 
 def utc():
@@ -114,7 +116,7 @@ class Segment:
         self.last=hdr["event_id"]
         if kind=="video":
             if self.video is None:
-                self.video=MJPEGMatroska(self.folder/"clean_4k.mkv",*self.info["resolution"],self.info["fps"])
+                self.video=MJPEGMatroska(self.folder/"clean_4k.mkv",*self.info["resolution"],self.info.get("archive_fps",self.info["fps"]))
             offset,ms=self.video.write(payload,hdr["sensor_ns"])
             self.frames.writerow([hdr["event_id"],hdr["source_seq"],hdr["sensor_ns"],ms,offset,len(payload),gap,received])
             self.video_bytes+=len(payload)
@@ -166,7 +168,30 @@ class Segment:
 
 class EdgeClient:
     def __init__(self,url,token):
-        self.url=url.rstrip("/");self.token=token
+        self.url=url.rstrip("/");self.token=token;self.lease=None;self.conn=None
+        self.uri=urlsplit(self.url)
+        if self.uri.scheme!="http" or not self.uri.hostname or self.uri.path or self.uri.username:
+            raise ValueError("Expected private LAN HTTP URL")
+
+    def post(self,path,obj):
+        req=Request(self.url+path,data=json.dumps(obj).encode(),method="POST",
+                    headers={"Content-Type":"application/json","Authorization":"Bearer "+self.token})
+        with urlopen(req,timeout=4) as r:return json.loads(r.read(65536))
+
+    def pair(self,pin):
+        self.token=self.post("/pair",{"pin":pin})["token"]
+
+    def begin(self):
+        info=self.post("/record/start",{})
+        self.lease=info.pop("lease")
+        return info
+
+    def finish(self):
+        if self.conn:self.conn.close();self.conn=None
+        if self.lease:
+            try:self.post("/record/stop",{"lease":self.lease})
+            except OSError:pass
+            finally:self.lease=None
 
     def get(self,path,limit=MAX_PACKET):
         request=Request(self.url+path,headers={"Authorization":"Bearer "+self.token})
@@ -180,8 +205,18 @@ class EdgeClient:
         return json.loads(self.get("/record/info",64*1024))
 
     def next(self,cursor,run_id):
-        data=self.get("/record/next?"+urlencode(dict(after=cursor,run=run_id)))
-        return read_packet(data) if data is not None else None
+        if self.conn is None:self.conn=http.client.HTTPConnection(self.uri.hostname,self.uri.port,timeout=4)
+        try:
+            self.conn.request("GET","/record/next?"+urlencode(dict(after=cursor,run=run_id,lease=self.lease)),
+                              headers={"Authorization":"Bearer "+self.token})
+            r=self.conn.getresponse()
+            data=r.read(MAX_PACKET+1)
+            if len(data)>MAX_PACKET:raise ValueError("oversized recorder response")
+            if r.status==204:return None
+            if r.status!=200:raise HTTPError(self.url,r.status,r.reason,r.headers,io.BytesIO(data))
+            return read_packet(data)
+        except Exception:
+            self.conn.close();self.conn=None;raise
 
 def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3,outputs=None):
     """Start at a fresh cursor; never write pre-start buffered events.
@@ -191,7 +226,13 @@ def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3,ou
     root.mkdir(parents=True,exist_ok=True)
     if shutil.disk_usage(root).free<min_free_bytes:
         raise OSError("Insufficient free disk space")
-    info=client.info()
+    try:
+        info=client.begin() if hasattr(client,"begin") else client.info()
+        return _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,info)
+    finally:
+        if hasattr(client,"finish"):client.finish()
+
+def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,info):
     outputs=dict(outputs or {})
     if outputs.get("require_preview") and not info.get("preview_resolution"):
         raise ValueError("Update Pi to edge-v0.5.1 for the preview archive")
@@ -218,7 +259,7 @@ def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3,ou
             try:
                 item=client.next(cursor,info["run_id"])
                 failed_at=None
-            except (OSError,URLError) as exc:
+            except (OSError,URLError,http.client.HTTPException) as exc:
                 if isinstance(exc,HTTPError) and 400<=exc.code<500 and exc.code not in (408,429):raise
                 failed_at=failed_at or time.monotonic()
                 if time.monotonic()-failed_at>15:raise
