@@ -281,11 +281,12 @@ class Window(W.QMainWindow):
         tools=W.QHBoxLayout(self.camera_tools);tools.setContentsMargins(0,0,0,0);tools.setSpacing(4)
         self.full=button("",icon="full");self.full.setAccessibleName("Fullscreen");self.full.setToolTip("Fullscreen");self.full.clicked.connect(self.toggle_fullscreen);tools.addWidget(self.full)
         self.camera_settings=button("Camera settings",icon="camera");self.camera_settings.setAccessibleName("Camera settings");self.camera_settings.clicked.connect(self.open_camera_settings);self.camera_settings.setEnabled(False);tools.addWidget(self.camera_settings)
+        self.audio_settings=button("Audio settings",icon="camera");self.audio_settings.setAccessibleName("Audio settings");self.audio_settings.setToolTip("Audio source, gain and capture controls");self.audio_settings.clicked.connect(self.open_audio_settings);tools.addWidget(self.audio_settings)
         tool.addWidget(self.camera_tools);camera.addLayout(tool)
         self.video_stack=W.QWidget();self.video_stack.setStyleSheet("QWidget#videoStack {background:#101b20;}");self.video_stack.setObjectName("videoStack")
         stack=W.QVBoxLayout(self.video_stack);stack.setContentsMargins(0,0,0,0);stack.setSpacing(0)
         self.video=VideoWidget(self.painted);stack.addWidget(self.video,1)
-        self.audio_panel=AudioPanel();self.audio_panel.settings_requested.connect(self.open_audio_settings);stack.addWidget(self.audio_panel)
+        self.audio_panel=AudioPanel();stack.addWidget(self.audio_panel)
         camera.addWidget(self.video_stack,1)
         self.frame_info=ElideLabel("No live frame");camera.addWidget(self.frame_info)
         self.face_panel=W.QWidget();faces_layout=W.QVBoxLayout(self.face_panel);faces_layout.setContentsMargins(4,0,0,0);faces_layout.setSpacing(5)
@@ -614,7 +615,7 @@ class Window(W.QMainWindow):
         busy=bool(self.recorder and self.recorder.thread.is_alive())
         pending=self.shutdown_waiting or self.shutdown_job is not None
         camera_open=self.camera_dialog is not None or self.analysis_dialog is not None or self.audio_dialog is not None
-        self.audio_panel.settings.setEnabled(not pending and not self.closing and not camera_open)
+        self.audio_settings.setEnabled(not pending and not self.closing and not camera_open)
         self.analysis_button.setEnabled(not busy and not pending and not self.closing and not camera_open)
         self.camera_settings.setEnabled(bool(live and self.camera_controls and not busy and not pending and not camera_open))
         self.camera_settings.setToolTip("Adjust live image before recording." if self.camera_controls else "Requires jrcore-edgeAI v0.6.3.")
