@@ -138,13 +138,14 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
                         data=encode_json(dict(**history.snapshot(),resolution=[cfg.width,cfg.height],
                             fps=cfg.fps,quality=cfg.quality,ai=cfg.ai,expression_enabled=cfg.expression_experiment,
                             preview_frame=cache.latest[0] if cache.latest else 0,
+                            preview_resolution=[cfg.preview_width,cfg.preview_height],preview_quality=cfg.preview_quality,
                             mesh_max_faces=cfg.mesh_max_faces,detector_preprocess=cfg.detector_preprocess,
                             config={k:getattr(cfg,k) for k in ("fps","ai_fps","ai_pacing","face_grid",
                                 "face_threshold","pose_threshold","mesh_preprocess","mesh_presence","mesh_min_px",
                                 "mesh_margin","mesh_overlap","mesh_workers","main_ring","expression_fps",
                                 "expression_min_px","expression_score_mode","motion_fps","motion_threshold","cv_threads")},
                             models={k:Path(getattr(cfg,k+"_model")).name for k in ("pose","face","mesh","expression")},
-                            version="edge-v0.5.0",mock=cfg.mock))
+                            version="edge-v0.5.1",mock=cfg.mock))
                     return self.respond(200,data,"application/json")
                 if uri.path=="/record/next":
                     query=parse_qs(uri.query)
@@ -219,7 +220,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
                         elif i==1: cache.archive=item
                         elif i==2: cache.add_result(item)
                         else: cache.motion=json.loads(item[2])
-                        if history is not None and i:
+                        if history is not None:
                             history.publish(("preview","video","analysis","motion")[i],item[0],item[1],item[2])
                 if history is not None and expression is not None:
                     expr=expression.get(expr_last)
@@ -254,7 +255,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
                     system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
                     system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.5.0",recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
+                    cache.status=dict(version="edge-v0.5.1",recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
                         stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
                         analysis=cache.analysis_summary)
