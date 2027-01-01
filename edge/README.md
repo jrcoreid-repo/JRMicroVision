@@ -476,6 +476,24 @@ classroom throughput guarantee. Actual visual layout and browser/Pi
 performance need a live test. Only observe consenting participants on
 the trusted LAN; no emotion or student scoring inference.
 
+### Edge v0.4.2 — compact top telemetry, larger face cards
+
+Viewer-only refinement of v0.4.1. The six system metrics and collapsed
+Diagnostics are now above the live camera in a compact strip. Below
+the camera, the card grid has a larger minimum width (356 CSS pixels,
+responsive to the viewport), a face crop taking about 44% of the card
+width, larger typography for the track code and geometry values, and
+a wider/taller activity chart. The crop backing canvas is 192x192
+instead of 80x80. It is still an aspect-preserving crop of the same
+decoded preview, not a separate 4K face stream; enlarging the crop does
+not improve the available source detail for distant faces.
+
+No changes to model execution, tracking, measurement definitions,
+camera, ring, transport or card refresh cadence. Cards retain the
+5 Hz and offscreen draw gating. Node checks verify the new layout
+order and that the larger image canvas preserves crop geometry. Real
+browser layout and performance on the user's laptop still need checking.
+
 ### Phase 3 — laptop archive
 
 Copy only `edge/record_client.py` to a Windows laptop with Python 3 or clone the repository there. No pip dependencies for this client.
