@@ -5,16 +5,16 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MicroVision · JR-CORE</title>
 <style>
-:root{color-scheme:dark;--bg:#0a0d12;--surface:#11161d;--line:#252e38;--muted:#8997a5;--text:#e9eef3;--accent:#65ebcb;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text);background:var(--bg)}
+:root{color-scheme:light;--bg:#f7f8fa;--surface:#fff;--line:#dfe4e9;--muted:#6b7684;--text:#16222c;--accent:#168b77;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text);background:var(--bg)}
 *{box-sizing:border-box}
 body{margin:0}
 button,a,summary{-webkit-tap-highlight-color:transparent}
 button,a{font:inherit}
 button{cursor:pointer;color:var(--muted);background:transparent;border:1px solid transparent;border-radius:6px;padding:7px 12px;white-space:nowrap}
-button:hover,button:focus-visible,summary:focus-visible,a:focus-visible{color:var(--text);outline:2px solid #567a83;outline-offset:1px}
-button[aria-pressed=true]{color:var(--text);background:#1d2c30;border-color:#344b48}
+button:hover,button:focus-visible,summary:focus-visible,a:focus-visible{color:var(--text);outline:2px solid #76b7a9;outline-offset:1px}
+button[aria-pressed=true]{color:var(--text);background:#e7f5f1;border-color:#c4e2da;color:#166e5e}
 button[aria-pressed=true]::before{background:var(--accent)}
-.layer::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:#58616c;margin-right:8px;vertical-align:2px}
+.layer::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:#a6b2bd;margin-right:8px;vertical-align:2px}
 .app{max-width:1500px;padding:0 24px 22px;margin:0 auto}
 .topbar{height:66px;display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:11px}
@@ -23,16 +23,16 @@ button[aria-pressed=true]::before{background:var(--accent)}
 .brand h1{font-size:17px;line-height:1.1;letter-spacing:.075em;margin:0;font-weight:680}
 .brand small{font-size:10px;color:var(--muted);letter-spacing:.12em}
 .connection{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--muted)}
-.status-pill{display:inline-flex;align-items:center;gap:7px;font-weight:650;font-size:10px;letter-spacing:.12em;color:#e0b276}
+.status-pill{display:inline-flex;align-items:center;gap:7px;font-weight:650;font-size:10px;letter-spacing:.12em;color:#a86d20}
 .status-pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
 .status-pill[data-state=live]{color:var(--accent)}
-.status-pill[data-state=mock]{color:#94b9f7}
+.status-pill[data-state=mock]{color:#3667a8}
 .workbench{padding-top:10px}
 .toolbar{min-height:49px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .layers{display:flex;gap:3px;align-items:center;flex-wrap:wrap}
 .tool-end{display:flex;align-items:center;gap:12px}
 .tool-end button{border-color:var(--line);color:var(--text)}
-.viewer{width:min(100%,calc((100dvh - 202px) * 16 / 9));max-width:100%;margin:auto}
+.viewer{width:min(100%,calc((100dvh - 270px) * 16 / 9));max-width:100%;margin:auto}
 .screen{position:relative;background:#030608;border:1px solid var(--line);border-radius:8px;overflow:hidden;aspect-ratio:16/9}
 .screen canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 #overlay{pointer-events:none}
@@ -47,6 +47,27 @@ button[aria-pressed=true]::before{background:var(--accent)}
 .legend[hidden]{display:none}
 .gradient{height:5px;width:100px;margin-top:5px;border-radius:2px;background:linear-gradient(90deg,#1249be,#14d8dc,#6de267,#ffcd52,#fc5143)}
 .legend-range{display:flex;justify-content:space-between;color:var(--muted);font-size:9px;margin-top:2px}
+.faces-section{margin-top:20px}
+.faces-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:10px}
+.faces-head h2{font-weight:650;font-size:15px;letter-spacing:-.02em;margin:0}
+#faceCount{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.face-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:10px}
+.face-card{background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:12px;min-width:0}
+.card-head{display:flex;gap:10px;align-items:center}
+.face-thumb{width:52px;height:52px;display:block;border-radius:6px;background:#e8edf1;flex:none}
+.face-name{font-size:13px;font-weight:680;letter-spacing:.01em}
+.face-quality{font-size:11px;color:var(--muted);margin-top:2px}
+.motion-heading{display:flex;align-items:baseline;justify-content:space-between;gap:6px;margin:11px 0 1px}
+.motion-heading span{font-size:11px;color:var(--muted)}
+.motion-heading strong{font-size:15px;font-variant-numeric:tabular-nums;color:#168b77;font-weight:650}
+.face-chart{width:100%;height:40px;display:block}
+.chart-caption{display:flex;justify-content:space-between;font-size:9px;color:var(--muted);margin-top:2px}
+.face-ratios{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.face-ratios span{display:block;font-size:10px;color:var(--muted)}
+.face-ratios strong{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.faces-empty{font-size:12px;color:var(--muted);margin:0;padding:12px 0}
+.faces-empty[hidden]{display:none}
+.faces-foot{font-size:10px;color:var(--muted);margin:8px 0 0}
 .strip{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin:14px 0 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:12px 0}
 .metric{min-width:0;padding:0 16px;border-left:1px solid var(--line)}
 .metric:first-child{border-left:0;padding-left:0}
@@ -72,9 +93,9 @@ th{font-weight:500;color:var(--muted)}
 td{color:var(--text)}
 #meshInfo{margin:14px 0;line-height:1.65}
 .note{font-size:11px;color:var(--muted);margin:12px 0 0}
-.workbench:fullscreen{background:var(--bg);display:flex;flex-direction:column;justify-content:center;padding:0 18px}
+.workbench:fullscreen{background:#0a0d12;color:#e9eef3;display:flex;flex-direction:column;justify-content:center;padding:0 18px}
 .workbench:fullscreen .viewer{width:min(100%,calc((100dvh - 65px) * 16 / 9))}
-.workbench:fullscreen .toolbar{width:100%}
+.workbench:fullscreen .toolbar{width:100%}.workbench:fullscreen button{color:#dce5ed}.workbench:fullscreen button[aria-pressed=true]{color:#65ebcb;background:#203732;border-color:#344b48}
 @media(max-width:760px){
  .app{padding:0 12px 16px}.topbar{height:56px}.brand h1{font-size:15px}.connection{gap:7px}.connection #version{display:none}
  .toolbar{gap:5px;padding:5px 0}.layer{padding:6px 8px}.tool-end{gap:5px}.tool-end button{padding:6px 8px}
@@ -113,6 +134,12 @@ td{color:var(--text)}
     </div>
   </div>
 </section>
+<section class="faces-section" aria-label="Per-face observations">
+  <div class="faces-head"><h2>Face activity</h2><span id="faceCount">0 detected</span></div>
+  <div class="face-grid" id="faceCards"></div>
+  <p class="faces-empty" id="facesEmpty">Waiting for detected faces.</p>
+  <p class="faces-foot" id="activityNote" hidden>Motion: % eye-corner distance/s. Opening: gap ÷ width. Temporary session IDs, not emotion or engagement scores.</p>
+</section>
 <div class="strip" aria-label="System metrics">
   <div class="metric"><span class="metric-label">Capture</span><strong id="capture">—</strong><small id="resolution">Source</small></div>
   <div class="metric"><span class="metric-label">AI</span><strong id="ai">—</strong><small id="aiWindow">Sustained</small></div>
@@ -143,6 +170,10 @@ const edges=[[0,1],[0,2],[1,3],[2,4],[5,6],[5,7],[7,9],[6,8],[8,10],[5,11],[6,12
 const contours=[[33,160,158,133,153,144,33],[263,385,387,362,380,373,263],[61,40,37,0,267,270,291,321,314,17,84,91,61]];
 const layers={pose:true,face:true,mesh:true,heat:false};
 let last=0,lastHeader=null,status={},motion=null,lastPacketAt=0,connected=false;
+const faceCards=new Map();let cardsAt=0;
+const cardObserver=typeof IntersectionObserver==="function"?new IntersectionObserver(entries=>{
+ for(const e of entries){const card=faceCards.get(Number(e.target.dataset.track));if(card)card.visible=e.isIntersecting}
+},{rootMargin:"120px"}):null;
 let heatCanvas=document.createElement("canvas"),heatCtx=heatCanvas.getContext("2d"),heatPixels=null,heatFrame=-1;
 let heatFetchedAt=0;
 const colors=["#70e6cf","#f0cb87","#d1fff7"];
@@ -159,7 +190,7 @@ function health(){
  const state=live?(status.mock?"mock":"live"):"wait";
  $("state").dataset.state=state;
  setText("state",live?(status.mock?"MOCK":"LAN LIVE"):lastPacketAt?"RECONNECTING":"CONNECTING");
- if(!live&&lastHeader){lastHeader=null;ctx.clearRect(0,0,overlay.width,overlay.height);$("legend").hidden=true;setText("frame","WAITING FOR FRESH FRAME")}
+ if(!live&&lastHeader){lastHeader=null;ctx.clearRect(0,0,overlay.width,overlay.height);$("legend").hidden=true;setText("frame","WAITING FOR FRESH FRAME");clearFaceCards("Waiting for fresh frames.")}
 }
 function resizeIfNeeded(w,h){
  if(videoCanvas.width!==w||videoCanvas.height!==h){
@@ -221,6 +252,14 @@ function drawOverlay(){
   ctx.strokeStyle=colors[1];ctx.lineWidth=1.6*s;ctx.beginPath();
   for(const f of a.faces||[])corner(f.box,w,h);
   ctx.stroke();
+  ctx.font=String(Math.max(10,12*s))+"px system-ui";ctx.textBaseline="alphabetic";
+  for(const f of a.faces||[]){
+   if(!Number.isSafeInteger(f.track_id)||!f.box)continue;
+   const label=trackLabel(f.track_id),tw=ctx.measureText(label).width+8*s;
+   const x=Math.max(0,Math.min(w-tw,f.box[0]*w)),y=Math.max(14*s,f.box[1]*h-4*s);
+   ctx.fillStyle="#0b1017dc";ctx.fillRect(x,y-13*s,tw,15*s);
+   ctx.fillStyle=colors[1];ctx.fillText(label,x+4*s,y-2*s);
+  }
   ctx.fillStyle=colors[1];
   for(const f of a.faces||[]){
    if(layers.mesh&&f.mesh_status==="ok")continue;
@@ -254,6 +293,81 @@ $("fullscreen").onclick=async()=>{
  try{if(document.fullscreenElement)await document.exitFullscreen();else if($("workbench").requestFullscreen)await $("workbench").requestFullscreen()}catch(e){setText("fullscreen","Unavailable")}
 };
 document.addEventListener("fullscreenchange",()=>setText("fullscreen",document.fullscreenElement?"Exit fullscreen":"Fullscreen"));
+function trackLabel(id){return "F"+String(id).padStart(2,"0")}
+function packCard(id){
+ const root=document.createElement("article");root.className="face-card";root.dataset.track=String(id);
+ const head=document.createElement("div");head.className="card-head";
+ const thumb=document.createElement("canvas");thumb.width=thumb.height=80;thumb.className="face-thumb";thumb.setAttribute("aria-label","Current face crop");
+ const text=document.createElement("div"),name=document.createElement("div"),quality=document.createElement("div");
+ name.className="face-name";name.textContent=trackLabel(id);quality.className="face-quality";
+ text.append(name,quality);head.append(thumb,text);
+ const line=document.createElement("div");line.className="motion-heading";
+ const label=document.createElement("span");label.textContent="Facial motion";
+ const val=document.createElement("strong");val.textContent="—";line.append(label,val);
+ const chart=document.createElement("canvas");chart.width=260;chart.height=48;chart.className="face-chart";
+ chart.setAttribute("aria-label","Recent facial motion, percent eye distance per second");
+ const cap=document.createElement("div");cap.className="chart-caption";const t=document.createElement("span"),scale=document.createElement("span");t.textContent="Last 10 s";cap.append(t,scale);
+ const ratios=document.createElement("div");ratios.className="face-ratios";
+ const makeRatio=label=>{const box=document.createElement("div"),l=document.createElement("span"),v=document.createElement("strong");l.textContent=label;v.textContent="—";box.append(l,v);ratios.append(box);return v};
+ const eye=makeRatio("Eye opening"),mouth=makeRatio("Mouth opening");
+ root.append(head,line,chart,cap,ratios);
+ return {root,visible:!cardObserver,thumb,thumbCtx:thumb.getContext("2d",{alpha:false}),chart,chartCtx:chart.getContext("2d"),quality,val,scale,eye,mouth};
+}
+function clearFaceCards(message="No faces detected."){
+ if(faceCards.size){for(const card of faceCards.values())cardObserver?.unobserve(card.root);$("faceCards").replaceChildren();faceCards.clear()}
+ setText("faceCount","0 detected");setText("facesEmpty",message);$("facesEmpty").hidden=false;$("activityNote").hidden=true;
+}
+function cropFace(card,box){
+ const c=card.thumbCtx,w=videoCanvas.width,h=videoCanvas.height;
+ c.fillStyle="#e8edf1";c.fillRect(0,0,80,80);
+ if(!box||box.length!==4||!box.every(Number.isFinite))return;
+ const [a,b,d,e]=box,px=(a+d)*w/2,py=(b+e)*h/2;
+ const side=Math.max((d-a)*w,(e-b)*h)*1.15;
+ const x=Math.max(0,px-side/2),y=Math.max(0,py-side/2),right=Math.min(w,px+side/2),bottom=Math.min(h,py+side/2);
+ if(right<=x||bottom<=y)return;
+ const sc=Math.min(80/(right-x),80/(bottom-y)),dw=(right-x)*sc,dh=(bottom-y)*sc;
+ c.drawImage(videoCanvas,x,y,right-x,bottom-y,(80-dw)/2,(80-dh)/2,dw,dh);
+}
+function graph(card,history,max){
+ const c=card.chartCtx,w=card.chart.width,h=card.chart.height;
+ c.clearRect(0,0,w,h);c.strokeStyle="#e6ebee";c.lineWidth=1;
+ c.beginPath();c.moveTo(0,h-2);c.lineTo(w,h-2);c.moveTo(0,h/2);c.lineTo(w,h/2);c.stroke();
+ c.strokeStyle="#168b77";c.fillStyle="#168b77";c.lineWidth=1.6;c.lineCap="round";c.lineJoin="round";c.beginPath();
+ let prev=null,points=[];
+ for(const [age,v] of history||[]){
+  if(!Number.isFinite(age)||age<0||age>10000||!Number.isFinite(v)||v<0){prev=null;continue}
+  const x=2+(1-age/10000)*(w-4),y=h-3-Math.min(1,v/max)*(h-6);
+  if(prev&&prev.age-age<=450&&prev.age>=age)c.lineTo(x,y);else c.moveTo(x,y);
+  prev={age,x,y};points.push([x,y]);
+ }
+ c.stroke();if(points.length){const [x,y]=points[points.length-1];c.beginPath();c.arc(x,y,2,0,Math.PI*2);c.fill()}
+ card.scale.textContent="0–"+max+"%/s";
+}
+function renderCards(header,force=false){
+ const now=performance.now();
+ if(!header?.analysis){clearFaceCards(header?"No matched face observations.":"Waiting for detected faces.");return}
+ if(!force&&now-cardsAt<200)return;
+ cardsAt=now;
+ const faces=(header.analysis.faces||[]).filter(f=>Number.isSafeInteger(f.track_id)).sort((a,b)=>a.track_id-b.track_id);
+ if(!faces.length){clearFaceCards();return}
+ const ids=new Set(faces.map(f=>f.track_id));
+ for(const [id,card] of faceCards)if(!ids.has(id)){cardObserver?.unobserve(card.root);card.root.remove();faceCards.delete(id)}
+ // A shared vertical scale makes the displayed motion traces comparable.
+ let maximum=20;
+ for(const f of faces)for(const row of f.activity?.history||[])if(Number.isFinite(row[1]))maximum=Math.max(maximum,row[1]);
+ maximum=Math.ceil(maximum/20)*20;
+ for(const f of faces){
+  let card=faceCards.get(f.track_id);
+  if(!card){card=packCard(f.track_id);faceCards.set(f.track_id,card);$("faceCards").append(card.root);cardObserver?.observe(card.root)}
+  const a=f.activity||{};
+  card.quality.textContent=f.mesh_status==="ok"?"Mesh available":f.mesh_status==="small"?"Face too small":f.mesh_status==="budget"?"Mesh budget":"Mesh unavailable";
+  card.val.textContent=fmt(a.motion_pct_eye_distance_s,"%/s");
+  card.eye.textContent=fmt(a.eye_opening_pct,"%");
+  card.mouth.textContent=fmt(a.mouth_opening_pct,"%");
+  if(card.visible){cropFace(card,f.box);graph(card,a.history,maximum)}
+ }
+ setText("faceCount",faces.length+" detected");$("facesEmpty").hidden=true;$("activityNote").hidden=false;
+}
 function parsePacket(bytes){
  if(bytes.byteLength<5)throw Error("short packet");
  const n=new DataView(bytes).getUint32(0,true);
@@ -281,10 +395,10 @@ async function video(){
    try{resizeIfNeeded(bitmap.width,bitmap.height);videoCtx.drawImage(bitmap,0,0)}finally{bitmap.close()}
    if(last&&header.frame_id<last){motion=null;heatFrame=-1}
    lastHeader=header;last=header.frame_id;lastPacketAt=performance.now();connected=true;
-   $("empty").hidden=true;health();drawOverlay();
+   $("empty").hidden=true;health();drawOverlay();renderCards(header);
    const a=header.analysis;
    setText("frame",a?("POSE "+(a.poses||[]).length+"  ·  FACE "+(a.faces||[]).length+"  ·  MESH "+(a.mesh_counts?.accepted??0)):"CLEAN PREVIEW");
-  }catch(e){connected=false;last=0;motion=null;heatFrame=-1;lastHeader=null;ctx.clearRect(0,0,overlay.width,overlay.height);$("legend").hidden=true;health();setText("frame","RECONNECTING");await sleep(600)}
+  }catch(e){connected=false;last=0;motion=null;heatFrame=-1;lastHeader=null;ctx.clearRect(0,0,overlay.width,overlay.height);$("legend").hidden=true;health();setText("frame","RECONNECTING");clearFaceCards("Reconnecting…");await sleep(600)}
  }
 }
 function fmt(v,unit="",digits=1){return typeof v==="number"&&Number.isFinite(v)?v.toFixed(digits)+unit:"—"}
