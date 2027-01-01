@@ -13,20 +13,25 @@
 <section class="recorder" aria-label="Local session recorder">
  <div class="recorder-main">
   <strong>Session recorder</strong><span id="recState" class="rec-status" role="status">CONNECTING</span>
-  <div class="rec-metrics"><span id="recTime">00:00</span><span id="recPart">0 parts</span><span id="recBytes">0 MB</span><span id="recFrames">0 frames</span><span id="recGap">0 gaps</span></div>
+  <div class="rec-metrics"><span id="recTime">00:00</span><span id="recPart">0 parts</span><span id="recBytes">0 MB</span><span id="recFrames">4K 0 · 720p 0</span><span id="recGap">0 gaps</span></div>
   <div class="rec-actions"><button id="recStart" disabled>Start recording</button><button id="recStop" disabled>Stop</button></div>
  </div>
  <div class="recorder-settings">
   <label>Split every <select id="recDuration"><option value="60">1 min</option><option value="300" selected>5 min</option><option value="600">10 min</option><option value="900">15 min</option></select></label>
-  <label><input type="checkbox" id="recRender" disabled> Auto-render MP4 after stop</label>
+  <label><input type="checkbox" id="recRender" disabled> Auto-render MP4</label>
+  <label>Render <select id="recRenderMode" disabled><option value="preview">720p</option><option value="full">1080p</option><option value="both" selected>720p + 1080p</option></select></label>
   <label><input type="checkbox" id="recConsent"> Participants consented to recording</label>
+ </div>
+ <div class="recorder-settings">
+  <label><input type="checkbox" id="recPhotos" disabled> Participants also consented to separate face photos</label>
+  <label>Photo interval <select id="recPhotoInterval" disabled><option value="5">5 s</option><option value="10" selected>10 s</option><option value="30">30 s</option><option value="60">60 s</option></select></label>
  </div>
  <p id="recMessage" aria-live="polite"></p>
 </section>
 <script>
 (()=>{
  const el=id=>document.getElementById(id);
- const active=new Set(["starting","recording","reconnecting","stopping","exporting","rendering"]);
+ const active=new Set(["starting","recording","reconnecting","stopping","exporting","sampling","rendering"]);
  let state={state:"connecting"},busy=false,failed="",first=true;
  function show(){
   const running=active.has(state.state),s=state.state;
@@ -35,15 +40,18 @@
   el("recTime").textContent=String(Math.floor(t/60)).padStart(2,"0")+":"+String(t%60).padStart(2,"0");
   el("recPart").textContent=(state.parts||0)+" parts";
   el("recBytes").textContent=((state.bytes||0)/1e6).toFixed(1)+" MB";
-  el("recFrames").textContent=(state.frames||0)+" frames";
-  el("recGap").textContent=(state.history_missing||0)+" event gaps · "+(state.video_id_gaps||0)+" video ID gaps";
+  el("recFrames").textContent="4K "+(state.frames||0)+" · 720p "+(state.preview_frames||0);
+  el("recGap").textContent=(state.history_missing||0)+" event gaps · "+(state.video_id_gaps||0)+" 4K gaps · "+(state.preview_id_gaps||0)+" 720p gaps";
   el("recStart").disabled=busy||running||!el("recConsent").checked||s==="connecting";
   el("recStop").disabled=busy||!["starting","recording","reconnecting"].includes(s);
   el("recDuration").disabled=running;el("recConsent").disabled=running;
   el("recRender").disabled=running||!state.render_available;
   if(first&&s!=="connecting"){el("recRender").checked=!!state.render_available;first=false}
-  el("recMessage").textContent=failed||state.message||(s==="complete"?"Saved to "+state.folder:
-     s==="exporting"?"Writing CSV datasets…":s==="rendering"?"Rendering videos on laptop…":
+  el("recRenderMode").disabled=running||!state.render_available||!el("recRender").checked;
+  el("recPhotos").disabled=running||!state.photos_available;
+  el("recPhotoInterval").disabled=running||!state.photos_available||!el("recPhotos").checked;
+  el("recMessage").textContent=failed||state.message||(s==="complete"?"Saved to "+state.folder+" · "+(state.face_samples||0)+" face photos":
+     s==="exporting"?"Writing CSV datasets…":s==="sampling"?"Exporting interval face photos…":s==="rendering"?"Rendering videos on laptop…":
      state.folder?"Saving to "+state.folder:!state.render_available?"Clean MKV and CSV available. MP4 rendering requires Pillow + FFmpeg.":state.root||"");
  }
  async function refresh(){
@@ -53,12 +61,13 @@
  async function action(path,data){
   busy=true;failed="";show();
   try{const r=await fetch("/recorder/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
-   const value=await r.json();if(!r.ok)throw Error(value.error||"Recorder request rejected");state=value;if(path==="start")el("recConsent").checked=false;
+   const value=await r.json();if(!r.ok)throw Error(value.error||"Recorder request rejected");state=value;if(path==="start"){el("recConsent").checked=false;el("recPhotos").checked=false;}
   }catch(e){failed=e.message}
   finally{busy=false;show()}
  }
  el("recConsent").addEventListener("change",show);
- el("recStart").addEventListener("click",()=>action("start",{segment_seconds:Number(el("recDuration").value),render:el("recRender").checked&&!el("recRender").disabled,consent:el("recConsent").checked}));
+ el("recPhotos").addEventListener("change",show);el("recRender").addEventListener("change",show);
+ el("recStart").addEventListener("click",()=>action("start",{segment_seconds:Number(el("recDuration").value),render:el("recRender").checked&&!el("recRender").disabled,render_mode:el("recRenderMode").value,consent:el("recConsent").checked,face_sample_seconds:el("recPhotos").checked&&!el("recPhotos").disabled?Number(el("recPhotoInterval").value):0,face_sample_consent:el("recPhotos").checked}));
  el("recStop").addEventListener("click",()=>action("stop",{}));
  refresh();setInterval(refresh,1000);
 })();
