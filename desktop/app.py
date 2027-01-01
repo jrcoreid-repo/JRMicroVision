@@ -17,6 +17,7 @@ from recording import Recorder, Options, FINALIZING, find_ffmpeg
 from widgets import VideoWidget, FacesWidget, fmt
 from camera_settings import CameraDialog
 from analysis_dialog import AnalysisDialog
+from audio_panel import AudioPanel
 import brand
 
 VERSION="0.2.0-dev"
@@ -234,7 +235,7 @@ class Window(W.QMainWindow):
         self.power=button("jrcore-edgeAI Shutdown","power",icon="power");self.power.clicked.connect(self.request_shutdown);self.power.setEnabled(False)
         self.power.setToolTip("Pair with a shutdown-enabled jrcore-edgeAI first.")
         actions.addWidget(self.rec);actions.addWidget(self.stop_rec)
-        self.analysis_button=button("Analysis & Render",icon="analysis");self.analysis_button.clicked.connect(self.open_analysis);actions.addWidget(self.analysis_button)
+        self.analysis_button=button("Analysis && Render",icon="analysis");self.analysis_button.clicked.connect(self.open_analysis);actions.addWidget(self.analysis_button)
         self.analysis_button.setToolTip("Analyze a saved project offline; no device connection needed.")
         self.header_grid.addWidget(self.connection_group,0,0);self.header_grid.addWidget(self.actions_group,0,1)
         body.addWidget(panel)
@@ -282,6 +283,7 @@ class Window(W.QMainWindow):
         self.camera_settings=button("Camera settings",icon="camera");self.camera_settings.setAccessibleName("Camera settings");self.camera_settings.clicked.connect(self.open_camera_settings);self.camera_settings.setEnabled(False);tools.addWidget(self.camera_settings)
         tool.addWidget(self.camera_tools);camera.addLayout(tool);self.video=VideoWidget(self.painted);camera.addWidget(self.video,1)
         self.frame_info=ElideLabel("No live frame");camera.addWidget(self.frame_info)
+        self.audio_panel=AudioPanel();camera.addWidget(self.audio_panel)
         self.face_panel=W.QWidget();faces_layout=W.QVBoxLayout(self.face_panel);faces_layout.setContentsMargins(4,0,0,0);faces_layout.setSpacing(5)
         row=W.QHBoxLayout();row.addWidget(label("Face activity","section"));row.addStretch();self.face_count=label("0 detected","muted");row.addWidget(self.face_count);faces_layout.addLayout(row)
         self.face_scroll=W.QScrollArea();self.face_scroll.setWidgetResizable(True);self.face_scroll.setAlignment(Qt.AlignTop|Qt.AlignLeft)
@@ -338,7 +340,7 @@ class Window(W.QMainWindow):
             if wide:
                 total=max(800,self.width()-29)
                 # Reserve a usable card column; favor 16:9 with minimal bars.
-                desired=round(max(280,self.splitter.height()-50)*16/9)
+                desired=round(max(280,self.splitter.height()-50-self.audio_panel.height()-5)*16/9)
                 left=max(480,min(total-320,desired,round(total*.72)))
                 self.splitter.setSizes([left,total-left])
             else:
@@ -392,7 +394,7 @@ class Window(W.QMainWindow):
         if self.renderer:self.renderer.close()
         if self.receiver:self.receiver.close()
         self.safe_shutdown=False;self.camera_controls=False;self.camera_settings.setEnabled(False);self.power.setEnabled(False);self.traffic=None;self.update_traffic(time.monotonic());self.net_sample_key=None;self.net_sample_at=0.;self.set_net_rate("—","No fresh Ethernet telemetry.")
-        self.client=None;self.receiver=None;self.renderer=None;self.frame=None;self.status={};self.video.set_frame(None);self.faces.update_data(None,{})
+        self.client=None;self.receiver=None;self.renderer=None;self.frame=None;self.status={};self.video.set_frame(None);self.faces.update_data(None,{});self.audio_panel.set_snapshot(None)
         if self.fs_video:self.fs_video.set_frame(None)
         self.had_live_link=False;self.set_video_link_state("waiting")
         self.face_count.setText("0 detected");self.frame_info.setText("No live frame")
