@@ -5,6 +5,23 @@ Compact workspace update to the experimental native desktop, not a finished Wind
 No WebView2, Chromium, browser tabs, local web server, or AI model execution
 on the laptop. The existing browser dashboard remains available for debugging.
 
+## Development: estimated head orientation
+- The edge mesh worker calculates camera-relative pitch/yaw/roll with six
+  dense landmarks and a generic 3D face template, on CPU. Default approximate
+  horizontal FOV is 70 degrees (assumption, not measured); configure
+  `--head-pose-hfov` for the lens or `--head-pose-calibration` with JSON
+  resolution, camera_matrix and distortion. `--no-head-pose` disables it.
+  The result is rejected for small (<64 source pixels), invalid or high-error
+  fits, and extreme angles. Timings appear as head_pose.
+- Desktop receives only exact-frame orientation data and projected normalized
+  axes; thin red/green/blue lines are independently toggleable via Head.
+  Face cards show P/Y/R with approximate marker; no laptop PnP dependency.
+  CSV exports include head_pose.csv (mode, status, fitting error, angles);
+  report adds per-track charts, and annotated render draws the same axes.
+  Old engines/sessions have no head-pose overlay. Generic geometry and
+  uncalibrated optics limit accuracy; not a gaze/attention measurement.
+  Physical calibration, accuracy and Pi performance still require testing.
+
 ## Development: independent Analysis & Render
 
 This source-only branch intentionally does not build or publish an installer.
