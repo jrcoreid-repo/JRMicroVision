@@ -9,6 +9,7 @@ from shared import encode_json
 from workers import configure_opencv
 from mesh import square_roi, copy_yuv_crops, preprocess_crop, decode_mesh, stage_factor
 from detector import letterbox_i420, tile_regions, copy_tiles, restore_tile
+from activity import FaceTracker
 
 POSE = "/usr/share/hailo-models/yolov8s_pose_h8.hef"
 FACE = "/usr/share/hailo-models/scrfd_2.5g_h8l.hef"
@@ -373,6 +374,7 @@ def inference(cfg,stop,source,target,stats,main=None):
         pool=(stack.enter_context(ThreadPoolExecutor(max_workers=cfg.mesh_workers,
                   thread_name_prefix="mesh-cpu")) if mesh is not None and cfg.mesh_overlap else None)
         profile=Profiler()
+        tracker=FaceTracker(cfg.width,cfg.height) if face is not None else None
         last=0
         next_time=0.
         while not stop.is_set():
@@ -392,6 +394,10 @@ def inference(cfg,stop,source,target,stats,main=None):
             diagnostics={}
             poses,faces,mesh_counts=run_models(cfg,cv2,pose,face,mesh,main,seq,ts,
                                                     rgb,geo,timings,pool,diagnostics)
+            if tracker is not None:
+                t=time.monotonic()
+                tracker.update(faces,ts)
+                timings["face_activity"]=(time.monotonic()-t)*1000
             timings["total"]=(time.monotonic()-start)*1000
             summary=profile.update(timings)
             meta=encode_json(dict(frame_id=seq,sensor_ns=ts,poses=poses,faces=faces,
