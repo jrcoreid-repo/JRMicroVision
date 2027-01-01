@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from contextlib import ExitStack
 from pathlib import Path
-from record_session import MJPEGMatroska
+from record_session import MJPEGMatroska,FRAME_FIELDS
 
 LABELS=("Angry","Disgust","Fearful","Happy","Neutral","Sad","Surprised")
 COLORS=("#d94b54","#729447","#8b6bc4","#d5a128","#8995a4","#4388c9","#199b9b")
@@ -60,7 +60,8 @@ def export_csv(session):
             f=stack.enter_context(gzip.open(path,"xt",encoding="utf-8",newline="",compresslevel=3) if gz
                                   else path.open("x",encoding="utf-8",newline=""))
             w=csv.writer(f);w.writerow(fields);return w
-        frames=writer("frames.csv",["part","event_id","frame_id","sensor_ns","pts_ms","jpeg_offset","jpeg_bytes","source_id_gap","received_utc"])
+        frames=writer("frames.csv",["part"]+FRAME_FIELDS)
+        preview_frames=writer("preview_frames.csv",["part"]+FRAME_FIELDS)
         pose=writer("poses.csv",BASE+["pose_index","score"]+BOX+columns(17))
         face=writer("faces.csv",BASE+["face_index","track_id","score","mesh_status","source_face_min_px"]+BOX+columns(5))
         mesh=writer("facial_landmarks.csv.gz",BASE+["face_index","track_id"]+columns(468,"z"),True)
@@ -75,9 +76,11 @@ def export_csv(session):
         detections=writer("observations.csv",BASE+["pose_count","face_count","mesh_accepted","source_id_gap"])
         high=0
         for p in parts(session,m):
-            with (p/"frames.csv").open(encoding="utf-8",newline="") as f:
-                for r in csv.reader(f):
-                    if r[0]!="event_id":frames.writerow([p.name]+r)
+            for filename,output in (("frames.csv",frames),("preview_frames.csv",preview_frames)):
+                if not (p/filename).exists():continue
+                with (p/filename).open(encoding="utf-8",newline="") as f:
+                    for r in csv.reader(f):
+                        if r[0]!="event_id":output.writerow([p.name]+r)
             for rec in events(p):
                 if rec["kind"]=="history_gap":
                     gaps.writerow([p.name,rec["first_missing"],rec["last_missing"],rec["received_utc"]]);continue
@@ -157,30 +160,38 @@ def draw_overlay(image,data):
             if valid(pt,not dense):
                 x,y=xy(pt);draw.point((x,y),fill="#d7f5ee" if dense else amber)
 
-def render_session(session):
+def render_session(session,source="full"):
     # Keep original camera time as VFR PTS (ms) using local streaming MJPEG,
     # then transcode only the rendered video to H.264.
     from PIL import Image
     ffmpeg=shutil.which("ffmpeg")
     if not ffmpeg:raise RuntimeError("FFmpeg not found on PATH; install FFmpeg before MP4 render")
     session=Path(session);m=read_manifest(session);info=m["source"]
-    w,h=info["resolution"];width=min(w,1920);height=max(2,round(h*width/w/2)*2)
+    if source not in ("full","preview"):raise ValueError("Unknown render source")
+    if source=="preview":
+        if not info.get("preview_resolution"):raise ValueError("Session has no preview archive")
+        w,h=info["preview_resolution"];width=min(w,1280)
+        video_name="preview_720p.mkv";index_name="preview_frames.csv";suffix="720p"
+    else:
+        w,h=info["resolution"];width=min(w,1920)
+        video_name="clean_4k.mkv";index_name="frames.csv";suffix="1080p"
+    height=max(2,round(h*width/w/2)*2)
     matcher=MatchStream(all_events(session,m,"analysis"))
     outputs=[]
     for part in parts(session,m):
-        clean=part/"clean_4k.mkv"
+        clean=part/video_name
         if not clean.exists():continue
-        result=part/"rendered_1080p.mp4"
-        scratch=part/"rendered_work.mkv";partial=part/"rendered_1080p.partial.mp4"
+        result=part/f"rendered_{suffix}.mp4"
+        scratch=part/f"rendered_{suffix}_work.mkv";partial=part/f"rendered_{suffix}.partial.mp4"
         # Advance the matcher even on skipped existing outputs.
         if result.exists():
-            with (part/"frames.csv").open(encoding="utf-8",newline="") as f:
+            with (part/index_name).open(encoding="utf-8",newline="") as f:
                 for row in csv.DictReader(f):matcher.exact(int(row["frame_id"]),int(row["sensor_ns"]))
             outputs.append(str(result.relative_to(session)));continue
-        if scratch.exists() or partial.exists():raise RuntimeError("Partial render exists; preserve or remove it before retry")
+        if scratch.exists() or partial.exists() or (source=="full" and (part/"rendered_work.mkv").exists()):raise RuntimeError("Partial render exists; preserve or remove it before retry")
         v=MJPEGMatroska(scratch,width,height,info["fps"])
         try:
-            with clean.open("rb") as src,(part/"frames.csv").open(encoding="utf-8",newline="") as frames:
+            with clean.open("rb") as src,(part/index_name).open(encoding="utf-8",newline="") as frames:
                 for row in csv.DictReader(frames):
                     if shutil.disk_usage(part).free<512*1024**2:raise OSError("Disk reserve reached during rendering")
                     seq,ts=int(row["frame_id"]),int(row["sensor_ns"])
@@ -198,9 +209,75 @@ def render_session(session):
         partial.rename(result);scratch.unlink();outputs.append(str(result.relative_to(session)))
     return outputs
 
+def crop_bounds(box,width,height,min_px=64):
+    """Clipped face box in original image pixels, with no extrapolation."""
+    if not isinstance(box,(list,tuple)) or len(box)!=4 or not all(isinstance(v,(int,float)) and math.isfinite(v) for v in box):
+        return None
+    x1=max(0,min(width,math.floor(box[0]*width)))
+    y1=max(0,min(height,math.floor(box[1]*height)))
+    x2=max(0,min(width,math.ceil(box[2]*width)))
+    y2=max(0,min(height,math.ceil(box[3]*height)))
+    return (x1,y1,x2,y2) if min(x2-x1,y2-y1)>=min_px else None
+
+def export_face_samples(session):
+    """Opt-in photos from exact clean 4K frames, sampled globally in sensor time.
+
+    No recognition, emotion labeling or cross-session matching. One interval
+    tick samples all adequately sized detected boxes; no new image is written
+    when no valid matched observation exists. No full-session image buffer.
+    """
+    from PIL import Image
+    session=Path(session);m=read_manifest(session)
+    choices=m.get("outputs",{})
+    interval=choices.get("face_sample_seconds",0)
+    if choices.get("face_sample_consent") is not True or type(interval) is not int or not 5<=interval<=300:
+        raise ValueError("Face photo export was not explicitly consented/enabled at Start")
+    dest=session/"face_samples";temp=session/"face_samples.partial"
+    if dest.exists():
+        with (dest/"summary.json").open(encoding="utf-8") as f:return json.load(f)
+    temp.mkdir()
+    matcher=MatchStream(all_events(session,m,"analysis"))
+    next_due=None;counts=dict(samples=0,ticks=0,interval_seconds=interval,min_source_px=64,max_saved_edge_px=512)
+    with (temp/"index.csv").open("x",encoding="utf-8",newline="") as log:
+        writer=csv.writer(log)
+        writer.writerow(["part","frame_id","sensor_ns","face_index","track_id","detection_score","x1_px","y1_px","x2_px","y2_px",
+                         "saved_width","saved_height","file"])
+        for part in parts(session,m):
+            clean=part/"clean_4k.mkv"
+            if not clean.exists():continue
+            with clean.open("rb") as src,(part/"frames.csv").open(encoding="utf-8",newline="") as frames:
+                for row in csv.DictReader(frames):
+                    ts=int(row["sensor_ns"]);seq=int(row["frame_id"])
+                    if next_due is not None and ts<next_due:continue
+                    data=matcher.exact(seq,ts)
+                    if data is None:continue
+                    w,h=m["source"]["resolution"]
+                    candidates=[(i,f,crop_bounds(f.get("box"),w,h)) for i,f in enumerate(data.get("faces",[]))]
+                    candidates=[(i,f,box) for i,f,box in candidates if box is not None]
+                    if not candidates:continue
+                    if shutil.disk_usage(session).free<512*1024**2:raise OSError("Disk reserve reached during face photo export")
+                    next_due=ts+interval*1_000_000_000;counts["ticks"]+=1
+                    src.seek(int(row["jpeg_offset"]));jpeg=src.read(int(row["jpeg_bytes"]))
+                    with Image.open(io.BytesIO(jpeg)) as original:
+                        if original.size!=(w,h):raise ValueError("Source dimensions do not match frame index")
+                        image=original.convert("RGB")
+                    sub=temp/part.name;sub.mkdir(exist_ok=True)
+                    for i,f,box in candidates:
+                        crop=image.crop(box);crop.thumbnail((512,512),Image.Resampling.LANCZOS)
+                        name=f"frame_{seq:09}_face_{i:03}.jpg"
+                        crop.save(sub/name,"JPEG",quality=90)
+                        writer.writerow([part.name,seq,ts,i,f.get("track_id"),f.get("score"),*box,*crop.size,f"{part.name}/{name}"])
+                        counts["samples"]+=1
+    with (temp/"summary.json").open("x",encoding="utf-8") as f:json.dump(counts,f,indent=2)
+    temp.rename(dest)
+    return counts
+
 if __name__=="__main__":
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("session",type=Path);ap.add_argument("--render",action="store_true")
+    ap.add_argument("--render-preview",action="store_true");ap.add_argument("--face-samples",action="store_true")
     a=ap.parse_args()
     print("CSV:",export_csv(a.session))
     if a.render:print("Rendered:",render_session(a.session))
+    if a.render_preview:print("Rendered preview:",render_session(a.session,"preview"))
+    if a.face_samples:print("Face samples:",export_face_samples(a.session))
