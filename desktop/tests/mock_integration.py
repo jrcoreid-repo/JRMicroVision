@@ -80,8 +80,14 @@ def main():
             except HTTPError as e:assert e.code==409
             start=win.recorder.snapshot();print("Recording:",start,flush=True)
             win.record_stop()
+            assert not win.rec.isEnabled() and not win.stop_rec.isEnabled()
+            assert win.session_feedback.isVisible()
             wait(app,lambda:not win.recorder.thread.is_alive(),20)
-            state=win.recorder.snapshot();assert state["state"]=="complete",state
+            wait(app,lambda:win.feedback_title.text()=="Session saved" and win.rec.isEnabled())
+            assert win.open_folder.isVisible() and not win.feedback_progress.isVisible()
+            state=win.recorder.snapshot();assert state["state"]=="complete" and state["raw_saved"] and state["csv_saved"],state
+            win.dismiss_session_feedback();app.processEvents()
+            assert not win.session_feedback.isVisible()
             path=Path(state["folder"]);m=json.loads((path/"session.json").read_text())
             assert m["counts"]["video"]>0 and m["counts"].get("preview",0)==0 and m["history_missing"]==0
             assert m["source"]["archive_preview"] is False and m["preview_discarded"]==0
