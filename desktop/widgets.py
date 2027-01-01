@@ -17,8 +17,7 @@ def fmt(value,suffix="",digits=1):
 class VideoWidget(W.QWidget):
     def __init__(self,on_paint):
         super().__init__();self.frame=None;self.on_paint=on_paint
-        self.setMinimumHeight(240);self.setSizePolicy(W.QSizePolicy.Expanding,W.QSizePolicy.Fixed)
-        self.setMaximumWidth(1200);self.setFixedHeight(430)
+        self.setMinimumHeight(140);self.setSizePolicy(W.QSizePolicy.Expanding,W.QSizePolicy.Expanding)
     def set_frame(self,frame):
         self.frame=frame;self.update()
     def paintEvent(self,event):
@@ -44,11 +43,11 @@ class FacesWidget(W.QWidget):
     def resizeEvent(self,e):
         super().resizeEvent(e);self.reflow()
     def reflow(self):
-        cols=max(1,(self.width()+12)//350)
-        h=74 if not self.faces else math.ceil(len(self.faces)/cols)*(self.card_height()+12)-12
+        cols=max(1,(self.width()+8)//340)
+        h=74 if not self.faces else math.ceil(len(self.faces)/cols)*(self.card_height()+8)-8
         self.columns=cols
         if self.minimumHeight()!=h:self.setFixedHeight(h)
-    def card_height(self):return 324 if self.expression else 194
+    def card_height(self):return 258 if self.expression else 136
     def update_data(self,frame,status):
         self.frame=frame;self.status=status
         a=frame.decoded.packet.analysis if frame else None
@@ -87,38 +86,40 @@ class FacesWidget(W.QWidget):
     def card(self,p,r,f):
         x,y,w,h=r.x(),r.y(),r.width(),r.height()
         p.setBrush(G.QColor("#ffffff"));p.setPen(pen(LINE,1));p.drawRoundedRect(r,10,10)
-        crop=C.QRectF(x+12,y+12,106,106)
+        # Wide card: larger thumbnail, chart beside it, not an empty row beneath.
+        thumb=116 if w>=360 else 94
+        crop=C.QRectF(x+10,y+10,thumb,thumb)
         p.fillRect(crop,G.QColor("#e7eeed"));self.crop(p,crop,f.get("box"))
-        a=f.get("activity") or {};tx=x+130;tw=w-142
-        text(p,C.QRectF(tx,y+10,tw,25),f"F{f['track_id']:02d}",20,INK,True)
+        a=f.get("activity") or {};tx=x+thumb+21;tw=w-thumb-31
+        text(p,C.QRectF(tx,y+8,tw,22),f"F{f['track_id']:02d}",18,INK,True)
         quality={"ok":"Mesh available","small":"Face too small","budget":"Mesh budget"}.get(f.get("mesh_status"),"Mesh unavailable")
-        text(p,C.QRectF(tx,y+38,tw,18),quality,11,MUTED)
-        text(p,C.QRectF(tx,y+60,tw,19),"Motion  "+fmt(a.get("motion_pct_eye_distance_s"),"%/s"),12,ACCENT,True)
-        text(p,C.QRectF(tx,y+79,tw,19),"Eye "+fmt(a.get("eye_opening_pct"),"%")+"   Mouth "+fmt(a.get("mouth_opening_pct"),"%"),11,MUTED)
-        text(p,C.QRectF(x+12,y+124,w-24,19),"Facial motion · last 10 s",11,MUTED)
-        self.chart(p,C.QRectF(x+13,y+145,w-26,34),a.get("history") or [])
-        text(p,C.QRectF(x+12,y+179,w-24,15),f"0–{self.motion_max}%/s",10,MUTED,False,Qt.AlignRight|Qt.AlignVCenter)
+        text(p,C.QRectF(tx,y+31,tw,15),quality,10,MUTED)
+        text(p,C.QRectF(tx,y+47,tw,16),"Motion "+fmt(a.get("motion_pct_eye_distance_s"),"%/s"),12,ACCENT,True)
+        text(p,C.QRectF(tx,y+65,tw,15),"Eye "+fmt(a.get("eye_opening_pct"),"%")+"  ·  Mouth "+fmt(a.get("mouth_opening_pct"),"%"),10,MUTED)
+        text(p,C.QRectF(tx,y+81,tw,14),"Motion · last 10 s",10,MUTED)
+        self.chart(p,C.QRectF(tx,y+96,tw,23),a.get("history") or [])
+        text(p,C.QRectF(tx,y+119,tw,11),f"0–{self.motion_max}%/s",9,MUTED,False,Qt.AlignRight|Qt.AlignVCenter)
         if self.expression:
-            text(p,C.QRectF(x+12,y+196,w-24,17),"Expression model · experimental",11,MUTED,True)
+            text(p,C.QRectF(x+10,y+137,w-20,16),"Expression model · experimental",11,MUTED,True)
             entry=expression_for(f,self.frame.decoded.packet,self.status)
             if entry is None:
-                text(p,C.QRectF(x+12,y+220,w-24,35),"Waiting for recent model sample",12,MUTED);return
+                text(p,C.QRectF(x+10,y+154,w-20,26),"Waiting for recent model sample",11,MUTED);return
             values,age=entry
             for i,(label,value) in enumerate(zip(EXPRESSION_LABELS,values)):
-                yy=y+218+i*14
-                text(p,C.QRectF(x+12,yy,61,14),label,10,MUTED)
-                left=x+76;bw=max(5,w-125)
-                p.fillRect(C.QRectF(left,yy+4,bw,7),G.QColor("#eaf0ef"))
-                p.fillRect(C.QRectF(left,yy+4,bw*value,7),G.QColor(BAR_COLORS[i]))
-                text(p,C.QRectF(x+w-43,yy,31,14),f"{value:.0%}",10,INK,False,Qt.AlignRight|Qt.AlignVCenter)
+                yy=y+156+i*13
+                text(p,C.QRectF(x+10,yy,60,13),label,10,MUTED)
+                left=x+74;bw=max(5,w-113)
+                p.fillRect(C.QRectF(left,yy+3,bw,7),G.QColor("#eaf0ef"))
+                p.fillRect(C.QRectF(left,yy+3,bw*value,7),G.QColor(BAR_COLORS[i]))
+                text(p,C.QRectF(x+w-37,yy,27,13),f"{value:.0%}",10,INK,False,Qt.AlignRight|Qt.AlignVCenter)
     def paintEvent(self,event):
         p=G.QPainter(self);p.setRenderHint(G.QPainter.Antialiasing,True)
         p.setRenderHint(G.QPainter.SmoothPixmapTransform,True)
         if not self.faces:
             text(p,C.QRectF(self.rect()),"No matched face observations",13,MUTED,False,Qt.AlignCenter);p.end();return
-        w=(self.width()-(self.columns-1)*12)/self.columns;h=self.card_height()
+        w=(self.width()-(self.columns-1)*8)/self.columns;h=self.card_height()
         visible=event.rect()
         for i,f in enumerate(self.faces):
-            r=C.QRectF((i%self.columns)*(w+12)+.5,(i//self.columns)*(h+12)+.5,w-1,h-1)
+            r=C.QRectF((i%self.columns)*(w+8)+.5,(i//self.columns)*(h+8)+.5,w-1,h-1)
             if r.intersects(C.QRectF(visible)):self.card(p,r,f)
         p.end()
