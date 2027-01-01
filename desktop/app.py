@@ -15,24 +15,31 @@ from network import PairAttempt, Receiver
 from render import RenderWorker, Layers
 from recording import Recorder, Options, ACTIVE, find_ffmpeg
 from widgets import VideoWidget, FacesWidget, fmt
+import brand
+
+VERSION="0.1.1"
 
 STYLE="""
 QWidget { font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 13px; color: #182a30; }
 QMainWindow, QScrollArea, QWidget#content { background:#f4f7f6; }
 QFrame#surface { background:white; border:1px solid #dbe3e2; border-radius:10px; }
-QLabel#title { font-size:22px; font-weight:700; }
+QLabel#title { font-size:20px; font-weight:700; }
 QLabel#muted { color:#65767c; font-size:11px; }
-QLabel#metric { font-size:19px; color:#168675; font-weight:650; }
-QLabel#section { font-size:17px; font-weight:650; }
-QPushButton { border:1px solid #cddad7; border-radius:6px; background:white; padding:8px 13px; }
+QLabel#metric { font-size:13px; color:#168675; font-weight:700; }
+QLabel#section { font-size:15px; font-weight:700; }
+QPushButton { border:1px solid #cddad7; border-radius:6px; background:white; padding:6px 11px; }
 QPushButton:hover { background:#e9f5f1; border-color:#168675; }
 QPushButton:checked { background:#dcefe9; border-color:#168675; color:#126b5a; }
 QPushButton#primary { background:#168675; color:white; border-color:#168675; font-weight:600; }
 QPushButton#danger { color:#ba4e49; }
 QPushButton:disabled { color:#a1abaa; background:#e9edec; border-color:#dee5e4; }
-QLineEdit,QComboBox,QSpinBox { border:1px solid #cddad7; border-radius:6px; background:white; padding:7px; }
+QLineEdit,QComboBox,QSpinBox { border:1px solid #cddad7; border-radius:6px; background:white; padding:5px 8px; }
 QCheckBox { spacing:7px; }
-QScrollArea { border:0; }
+QScrollArea { border:0; background:#f4f7f6; }
+QSplitter::handle { background:#dbe3e2; }
+QSplitter::handle:hover { background:#168675; }
+QLabel#group { color:#65767c; font-size:10px; font-weight:700; }
+QStatusBar { background:#fff; border-top:1px solid #dbe3e2; }
 QScrollBar:vertical { width:10px; background:#e9eeed; }
 QScrollBar::handle:vertical { background:#bacbc7; min-height:28px; border-radius:5px; }
 """
@@ -47,6 +54,42 @@ def button(value,name=None,check=False):
     return w
 def surface():
     frame=W.QFrame();frame.setObjectName("surface");return frame
+
+class ElideLabel(W.QLabel):
+    """Keep status compact; full error/path remains available in the tooltip."""
+    def __init__(self,value=""):
+        super().__init__()
+        self._full=""
+        self.setObjectName("muted")
+        self.setSizePolicy(W.QSizePolicy.Ignored,W.QSizePolicy.Preferred)
+        self.setText(value)
+    def setText(self,value):
+        value=str(value)
+        if value==self._full:return
+        self._full=value;self.setToolTip(value);self._refresh()
+    def _refresh(self):
+        super().setText(self.fontMetrics().elidedText(self._full,Qt.ElideMiddle,max(0,self.width()-4)))
+    def resizeEvent(self,e):
+        super().resizeEvent(e);self._refresh()
+
+class FullscreenDialog(W.QDialog):
+    """True aspect-fit video; close button overlays instead of stealing height."""
+    def __init__(self,parent,on_paint,frame):
+        super().__init__(parent)
+        self.setWindowTitle("MicroVision live video")
+        self.setWindowIcon(parent.windowIcon())
+        self.setStyleSheet("QDialog {background:#101b20;}")
+        layout=W.QVBoxLayout(self);layout.setContentsMargins(0,0,0,0);layout.setSpacing(0)
+        self.video=VideoWidget(on_paint);self.video.setMinimumSize(0,0)
+        layout.addWidget(self.video,1);self.video.set_frame(frame)
+        self.exit=button("Exit fullscreen · Esc");self.exit.setParent(self)
+        self.exit.clicked.connect(self.close)
+        self.exit.setStyleSheet("QPushButton {background:#d91a2429;color:#fff;border:1px solid #6a7b80;padding:7px 10px;}")
+        self.exit.adjustSize();self.exit.raise_()
+    def resizeEvent(self,e):
+        super().resizeEvent(e)
+        if hasattr(self,"exit"):
+            self.exit.move(self.width()-self.exit.width()-10,10);self.exit.raise_()
 
 class RecordingDialog(W.QDialog):
     def __init__(self,parent,root):
@@ -86,73 +129,136 @@ class RecordingDialog(W.QDialog):
 
 class Window(W.QMainWindow):
     def __init__(self,url,root):
-        super().__init__();self.setWindowTitle("JR-CORE MicroVision");self.resize(1280,900);self.setMinimumSize(820,580)
+        super().__init__();self.setWindowTitle("JR-CORE MicroVision");self.resize(1360,820);self.setMinimumSize(820,580)
         self.root=root;self.client=None;self.pair_job=None;self.receiver=None;self.renderer=None;self.recorder=None
         self.last_render_seq=-1;self.last_painted=None;self.frame=None;self.status={};self.cards_at=0.
-        self.fs_dialog=None;self.fs_video=None
+        self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None
         self.presented=deque(maxlen=120);self.render_times=deque(maxlen=120);self.closing=False
         self.cpu_clock=(time.monotonic(),time.process_time())
         try:
             import psutil
             self.process=psutil.Process()
         except ImportError:self.process=None
-        self.scroll=W.QScrollArea();self.scroll.setWidgetResizable(True);content=W.QWidget();content.setObjectName("content")
-        self.scroll.setWidget(content);self.setCentralWidget(self.scroll);self.content=content
-        body=W.QVBoxLayout(content);body.setContentsMargins(24,20,24,20);body.setSpacing(12)
-        # Header
-        head=W.QHBoxLayout();name=W.QVBoxLayout();name.setSpacing(2)
-        name.addWidget(label("JR-CORE MicroVision","title"));name.addWidget(label("Research instrument  /  Desktop v0.1.0","muted"))
+        content=W.QWidget();content.setObjectName("content")
+        self.setCentralWidget(content);self.content=content
+        body=W.QVBoxLayout(content);body.setContentsMargins(12,9,12,6);body.setSpacing(7)
+        # Brand, connection and session controls. No decorative empty panels.
+        self.header_grid=W.QGridLayout();self.header_grid.setContentsMargins(0,0,0,0);self.header_grid.setSpacing(6)
+        self.header_grid.setColumnStretch(0,0);self.header_grid.setColumnStretch(1,1);self.header_mode=None
+        self.header_brand=W.QWidget();head=W.QHBoxLayout(self.header_brand);head.setContentsMargins(0,0,0,0);head.setSpacing(8)
+        self.brand_pixmap=brand.pixmap()
+        self.setWindowIcon(brand.app_icon())
+        self.logo=label("");self.logo.setPixmap(self.brand_pixmap.scaled(44,36,Qt.KeepAspectRatio,Qt.SmoothTransformation))
+        self.logo.setToolTip("JR-CORE logo");head.addWidget(self.logo)
+        name=W.QHBoxLayout();name.setSpacing(8)
+        name.addWidget(label("JR-CORE MicroVision","title"));name.addWidget(label("v"+VERSION,"muted"))
         head.addLayout(name);head.addStretch();self.connection=label("DISCONNECTED");head.addWidget(self.connection)
-        self.full=button("Fullscreen");self.full.clicked.connect(self.toggle_fullscreen);head.addWidget(self.full);body.addLayout(head)
-        # Compact connection and session toolbar
-        panel=surface();bar=W.QHBoxLayout(panel);bar.setContentsMargins(12,10,12,10);bar.setSpacing(8)
-        self.address=W.QLineEdit(url);self.address.setPlaceholderText("Edge address");self.address.setMaximumWidth(220)
+        self.device_hint=label("","muted");self.device_hint.hide();head.addWidget(self.device_hint)
+        self.header_grid.addWidget(self.header_brand,0,0,1,2);body.addLayout(self.header_grid)
+        # Compact session toolbar; hide credentials after a successful pairing.
+        panel=surface();self.header_controls=panel;bar=W.QHBoxLayout(panel);bar.setContentsMargins(8,5,8,5);bar.setSpacing(6)
+        self.address=W.QLineEdit(url);self.address.setPlaceholderText("Edge address");self.address.setFixedWidth(205)
         self.pin=W.QLineEdit();self.pin.setEchoMode(W.QLineEdit.Password);self.pin.setMaxLength(6)
-        self.pin.setPlaceholderText("6-digit PIN");self.pin.setMaximumWidth(110);self.pin.setValidator(G.QRegularExpressionValidator(C.QRegularExpression("[0-9]{6}"),self.pin))
+        self.pin.setPlaceholderText("6-digit PIN");self.pin.setFixedWidth(104);self.pin.setValidator(G.QRegularExpressionValidator(C.QRegularExpression("[0-9]{6}"),self.pin))
         self.connect=button("Connect","primary");self.connect.clicked.connect(self.toggle_connect);self.pin.returnPressed.connect(self.toggle_connect)
         bar.addWidget(self.address);bar.addWidget(self.pin);bar.addWidget(self.connect)
-        bar.addStretch();self.session_label=label("No active session","muted");bar.addWidget(self.session_label,1)
+        self.session_label=ElideLabel("No active session");bar.addWidget(self.session_label,1)
         self.rec=button("Start recording","primary");self.rec.clicked.connect(self.record_start);self.rec.setEnabled(False)
         self.stop_rec=button("Stop","danger");self.stop_rec.clicked.connect(self.record_stop);self.stop_rec.setEnabled(False)
-        bar.addWidget(self.rec);bar.addWidget(self.stop_rec);body.addWidget(panel)
-        self.notice=label("Enter the PIN displayed by Raspberry Pi.","muted");self.notice.setWordWrap(True)
-        session_row=W.QHBoxLayout();session_row.addWidget(self.notice,1);self.open_folder=button("Open session folder");self.open_folder.hide();self.open_folder.clicked.connect(self.show_folder);session_row.addWidget(self.open_folder);body.addLayout(session_row)
-        # Telemetry strip, 1-Hz update plus local metrics
-        metrics=surface();layout=W.QHBoxLayout(metrics);layout.setContentsMargins(14,8,14,8);layout.setSpacing(18);self.metrics={}
-        for k,title,sub in (("capture","Capture","Edge"),("ai","AI","Edge"),("display","Display","Desktop"),("latency","Compose","Desktop ms"),("temp","Temperature","Edge"),("ram","RAM","Edge")):
-            column=W.QVBoxLayout();column.setSpacing(1);column.addWidget(label(title,"muted"));v=label("—","metric");column.addWidget(v);column.addWidget(label(sub,"muted"));layout.addLayout(column,1);self.metrics[k]=v
-        body.addWidget(metrics)
-        # Video and layer toolbar
-        tool=W.QHBoxLayout();tool.addWidget(label("Live camera","section"));tool.addStretch();self.layers={}
-        for k,name,on in (("pose","Pose",True),("face","Face",True),("mesh","Mesh",True),("heat","Motion heatmap",False)):
+        bar.addWidget(self.rec);bar.addWidget(self.stop_rec);self.header_grid.addWidget(panel,1,0,1,2)
+        # One low-height telemetry strip. Wrap Edge/Desktop groups at narrow widths.
+        metrics=surface();self.metrics_layout=W.QGridLayout(metrics)
+        self.metrics_layout.setColumnStretch(0,0);self.metrics_layout.setColumnStretch(1,1)
+        self.metrics_layout.setContentsMargins(8,5,8,5);self.metrics_layout.setHorizontalSpacing(18);self.metrics_layout.setVerticalSpacing(3)
+        self.metrics={};self.metric_groups=[]
+        for group,items in (("EDGE",(("capture","Capture"),("ai","AI"),("temp","Temp"),("ram","RAM"))),
+                            ("DESKTOP",(("display","Display"),("latency","P95 compose"),("local_cpu","CPU"),("local_ram","RAM")))):
+            g=W.QWidget();line=W.QHBoxLayout(g);line.setContentsMargins(0,0,0,0);line.setSpacing(6)
+            line.addWidget(label(group,"group"))
+            for k,title in items:
+                line.addSpacing(4);line.addWidget(label(title,"muted"))
+                v=label("—","metric");line.addWidget(v);self.metrics[k]=v
+            line.addStretch(1);self.metric_groups.append(g)
+        self.metrics_layout.addWidget(self.metric_groups[0],0,0);self.metrics_layout.addWidget(self.metric_groups[1],0,1)
+        self.metric_mode=None;body.addWidget(metrics)
+        # Adjustable wide workspace, turns into a vertical workspace on narrow screens.
+        self.splitter=W.QSplitter(Qt.Horizontal);self.splitter.setChildrenCollapsible(False);self.splitter.setHandleWidth(5)
+        self.camera_panel=W.QWidget();camera=W.QVBoxLayout(self.camera_panel);camera.setContentsMargins(0,0,0,0);camera.setSpacing(5)
+        tool=W.QHBoxLayout();tool.setSpacing(4);tool.addWidget(label("Live camera","section"));tool.addStretch();self.layers={}
+        for k,name,on in (("pose","Pose",True),("face","Face",True),("mesh","Mesh",True),("heat","Heatmap",False)):
             b=button(name,check=True);b.setChecked(on);b.toggled.connect(self.apply_layers);tool.addWidget(b);self.layers[k]=b
-        body.addLayout(tool);self.video=VideoWidget(self.painted)
-        body.addWidget(self.video,0,Qt.AlignHCenter)
-        self.frame_info=label("No live frame","muted");self.local_metrics=label("Desktop CPU — · RAM —","muted")
-        frame_row=W.QHBoxLayout();frame_row.addWidget(self.frame_info,1);frame_row.addWidget(self.local_metrics);body.addLayout(frame_row)
-        row=W.QHBoxLayout();row.addWidget(label("Face activity","section"));row.addStretch();self.face_count=label("0 detected","muted");row.addWidget(self.face_count);body.addLayout(row)
-        self.faces=FacesWidget();body.addWidget(self.faces)
-        note=label("Temporary track IDs · image-space motion · experimental visual-expression scores (not emotion or engagement).","muted");note.setWordWrap(True);body.addWidget(note);body.addStretch()
+        self.full=button("Fullscreen");self.full.clicked.connect(self.toggle_fullscreen);tool.addWidget(self.full)
+        camera.addLayout(tool);self.video=VideoWidget(self.painted);camera.addWidget(self.video,1)
+        self.frame_info=ElideLabel("No live frame");camera.addWidget(self.frame_info)
+        self.face_panel=W.QWidget();faces_layout=W.QVBoxLayout(self.face_panel);faces_layout.setContentsMargins(4,0,0,0);faces_layout.setSpacing(5)
+        row=W.QHBoxLayout();row.addWidget(label("Face activity","section"));row.addStretch();self.face_count=label("0 detected","muted");row.addWidget(self.face_count);faces_layout.addLayout(row)
+        self.face_scroll=W.QScrollArea();self.face_scroll.setWidgetResizable(True);self.face_scroll.setAlignment(Qt.AlignTop|Qt.AlignLeft)
+        self.face_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff);self.faces=FacesWidget();self.face_scroll.setWidget(self.faces)
+        faces_layout.addWidget(self.face_scroll,1)
+        note=label("Temporary track IDs · experimental scores, not emotion or engagement.","muted")
+        note.setWordWrap(True);faces_layout.addWidget(note)
+        self.splitter.addWidget(self.camera_panel);self.splitter.addWidget(self.face_panel)
+        self.splitter.setStretchFactor(0,3);self.splitter.setStretchFactor(1,1);body.addWidget(self.splitter,1)
+        self._split_mode=None;self._split_manual=False;self._resize_pending=False
+        self.splitter.splitterMoved.connect(self.splitter_moved)
+        # A single status line replaces the separate long session-path row.
+        self.notice=ElideLabel("Enter the PIN displayed by Raspberry Pi.")
+        self.open_folder=button("Open session folder");self.open_folder.hide();self.open_folder.clicked.connect(self.show_folder)
+        footer=W.QHBoxLayout();footer.setSpacing(6);footer.addWidget(self.notice,1);footer.addWidget(self.open_folder)
+        body.addLayout(footer)
         self.timer=C.QTimer(self);self.timer.timeout.connect(self.tick);self.timer.start(33)
         self.last_metrics=0.
         self.setStyleSheet(STYLE)
+        C.QTimer.singleShot(0,self.relayout)
+    def splitter_moved(self,*_):
+        self._split_manual=True
     def resizeEvent(self,event):
         super().resizeEvent(event)
-        if hasattr(self,"video"):
-            height=min(540,max(245,round(self.height()*.47)))
-            width=min(1200,round(height*16/9),max(300,self.width()-65))
-            # Source remains 16:9; vertical scroll handles face panels.
-            self.video.setFixedWidth(width);self.video.setFixedHeight(round(width*9/16))
+        if hasattr(self,"splitter") and not self._resize_pending:
+            self._resize_pending=True;C.QTimer.singleShot(0,self.relayout)
+    def relayout(self):
+        self._resize_pending=False
+        wide=self.width()>=960
+        mode=0 if self.width()>=1180 else 1
+        if mode!=self.header_mode:
+            self.header_mode=mode
+            self.header_grid.removeWidget(self.header_brand);self.header_grid.removeWidget(self.header_controls)
+            if mode==0:
+                self.header_grid.addWidget(self.header_brand,0,0)
+                self.header_grid.addWidget(self.header_controls,0,1)
+            else:
+                self.header_grid.addWidget(self.header_brand,0,0,1,2)
+                self.header_grid.addWidget(self.header_controls,1,0,1,2)
+        if mode!=self.metric_mode:
+            self.metric_mode=mode
+            self.metrics_layout.removeWidget(self.metric_groups[0]);self.metrics_layout.removeWidget(self.metric_groups[1])
+            if mode==0:
+                self.metrics_layout.addWidget(self.metric_groups[0],0,0)
+                self.metrics_layout.addWidget(self.metric_groups[1],0,1)
+            else:
+                self.metrics_layout.addWidget(self.metric_groups[0],0,0,1,2)
+                self.metrics_layout.addWidget(self.metric_groups[1],1,0,1,2)
+        if wide!=self._split_mode:
+            self._split_mode=wide;self._split_manual=False
+            self.splitter.setOrientation(Qt.Horizontal if wide else Qt.Vertical)
+            self.camera_panel.setMinimumSize(480 if wide else 0,180)
+            self.face_panel.setMinimumSize(300 if wide else 0,140)
+        if not self._split_manual:
+            if wide:
+                total=max(800,self.width()-29)
+                # Reserve a usable card column; favor 16:9 with minimal bars.
+                desired=round(max(280,self.splitter.height()-50)*16/9)
+                left=max(480,min(total-320,desired,round(total*.72)))
+                self.splitter.setSizes([left,total-left])
+            else:
+                total=max(320,self.splitter.height()-5)
+                top=max(180,min(total-140,round(total*.58)))
+                self.splitter.setSizes([top,total-top])
     def toggle_fullscreen(self):
         if self.fs_dialog:
             self.fs_dialog.close();return
-        dialog=W.QDialog(self);dialog.setWindowTitle("MicroVision live video");dialog.setStyleSheet("QDialog {background:#101b20;}")
-        layout=W.QVBoxLayout(dialog);layout.setContentsMargins(0,0,0,0);layout.setSpacing(0)
-        exitbar=W.QHBoxLayout();exitbar.addStretch();end=button("Exit fullscreen · Esc");end.clicked.connect(dialog.close);exitbar.addWidget(end)
-        layout.addLayout(exitbar)
-        video=VideoWidget(self.painted);video.setMinimumSize(0,0);video.setMaximumSize(16777215,16777215)
-        video.setSizePolicy(W.QSizePolicy.Expanding,W.QSizePolicy.Expanding);layout.addWidget(video,1);video.set_frame(self.frame)
-        self.fs_dialog=dialog;self.fs_video=video
+        dialog=FullscreenDialog(self,self.painted,self.frame)
+        self.fs_dialog=dialog;self.fs_video=dialog.video
         def closed(*_):
             self.fs_dialog=None;self.fs_video=None;dialog.deleteLater()
         dialog.finished.connect(closed);dialog.showFullScreen()
@@ -171,14 +277,14 @@ class Window(W.QMainWindow):
     def connected(self,client):
         self.client=client;self.receiver=Receiver(client);self.renderer=RenderWorker(self.receiver)
         self.apply_layers();self.last_render_seq=-1;self.last_painted=None;self.presented.clear();self.render_times.clear()
-        self.address.setEnabled(False);self.pin.setEnabled(False);self.connect.setText("Disconnect");self.notice.setText("Direct Ethernet connection. Ready to observe.")
+        self.address.hide();self.pin.hide();self.device_hint.setText(client.url.replace("http://",""));self.device_hint.show();self.connect.setText("Disconnect");self.notice.setText("Direct Ethernet connection. Ready to observe.")
     def disconnect(self):
         if self.renderer:self.renderer.close()
         if self.receiver:self.receiver.close()
         self.client=None;self.receiver=None;self.renderer=None;self.frame=None;self.status={};self.video.set_frame(None);self.faces.update_data(None,{})
         if self.fs_video:self.fs_video.set_frame(None)
         self.face_count.setText("0 detected");self.frame_info.setText("No live frame")
-        self.address.setEnabled(True);self.pin.setEnabled(True);self.connect.setText("Connect");self.connection.setText("DISCONNECTED");self.connection.setStyleSheet("")
+        self.address.show();self.pin.show();self.device_hint.hide();self.connect.setText("Connect");self.connection.setText("DISCONNECTED");self.connection.setStyleSheet("")
         self.rec.setEnabled(False);self.notice.setText("Disconnected. Enter the device PIN to reconnect.")
         for v in self.metrics.values():v.setText("—")
     def record_start(self):
@@ -186,7 +292,7 @@ class Window(W.QMainWindow):
         d=RecordingDialog(self,self.root)
         if run_dialog(d)!=W.QDialog.Accepted:return
         o=d.options();self.root=o.root
-        self.recorder=Recorder(self.client,o);self.notice.setText("Starting session…")
+        self.recorder=Recorder(self.client,o);self._session_notice_key=None;self.notice.setText("Starting session…")
     def show_folder(self):
         if self.recorder:
             folder=self.recorder.snapshot().get("folder")
@@ -219,8 +325,10 @@ class Window(W.QMainWindow):
             if not live and self.frame:
                 self.frame=None;self.video.set_frame(None);self.faces.update_data(None,{});self.face_count.setText("0 detected")
                 if self.fs_video:self.fs_video.set_frame(None)
-            self.connection.setText("LAN LIVE" if live else ("PAIR AGAIN" if h and h[0]=="auth" else "CONNECTING"))
-            self.connection.setStyleSheet("color:#168675;font-weight:700" if live else "color:#a66d37")
+            connection_text="LAN LIVE" if live else ("PAIR AGAIN" if h and h[0]=="auth" else "CONNECTING")
+            if self.connection.text()!=connection_text:
+                self.connection.setText(connection_text)
+                self.connection.setStyleSheet("color:#168675;font-weight:700" if live else "color:#a66d37")
             if now-self.cards_at>=.33:
                 self.faces.update_data(self.frame,self.status if s and now-s[1]<3 else {})
                 self.face_count.setText(f"{len(self.faces.faces)} detected");self.cards_at=now
@@ -235,7 +343,7 @@ class Window(W.QMainWindow):
                 self.cpu_clock=(now,current_cpu)
                 try:rss=self.process.memory_info().rss/1024**2 if self.process else None
                 except OSError:rss=None
-                self.local_metrics.setText("Desktop CPU "+fmt(cpu,"%")+" · RAM "+fmt(rss," MiB",0))
+                self.metrics["local_cpu"].setText(fmt(cpu,"%"));self.metrics["local_ram"].setText(fmt(rss," MiB",0))
                 recent=[t for t in self.presented if now-t<=2.0]
                 fps=(len(recent)-1)/(recent[-1]-recent[0]) if len(recent)>1 and live else None
                 ordered=sorted(self.render_times);p95=ordered[min(len(ordered)-1,int(.95*len(ordered)))] if ordered and live else None
@@ -249,10 +357,13 @@ class Window(W.QMainWindow):
             self.open_folder.setVisible(bool(state.get("folder") and mode in ("complete","error")))
             self.stop_rec.setEnabled(mode in ("starting","recording","reconnecting") and not self.closing)
             self.session_label.setText(f"{mode.upper()} · {state.get('frames',0)} 4K / {state.get('display_frames',0)} drawn · {state.get('history_missing',0)} gaps")
-            if mode in ("complete","error"):
-                self.notice.setText((state.get("message") or mode)+("  ·  "+state["folder"] if state.get("folder") else ""))
-            elif mode in ("exporting","sampling","rendering","stopping"):
-                self.notice.setText(mode.capitalize()+" session…")
+            notice_key=(mode,state.get("message"),state.get("folder"))
+            if notice_key!=self._session_notice_key:
+                self._session_notice_key=notice_key
+                if mode in ("complete","error"):
+                    self.notice.setText((state.get("message") or mode)+("  ·  "+state["folder"] if state.get("folder") else ""))
+                elif mode in ("exporting","sampling","rendering","stopping"):
+                    self.notice.setText(mode.capitalize()+" session…")
         if self.closing and not busy:self.close()
     def closeEvent(self,event):
         if self.recorder and self.recorder.thread.is_alive():
@@ -270,10 +381,15 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--url",default="http://10.77.0.2:8000")
     p.add_argument("--root",type=Path,default=Path.home()/"JRMicroVision_Records")
     p.add_argument("--self-test",action="store_true");args=p.parse_args()
-    app=W.QApplication(sys.argv[:1]);app.setApplicationName("JR-CORE MicroVision")
+    if os.name=="nt":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("JRCORE.MicroVision.Desktop")
+        except (AttributeError,OSError):pass
+    app=W.QApplication(sys.argv[:1]);app.setApplicationName("JR-CORE MicroVision");app.setWindowIcon(brand.app_icon())
     win=Window(args.url,args.root)
     if args.self_test:
-        assert win.video and win.faces and win.rec and win.pin
+        assert win.video and win.faces and win.rec and win.pin and not win.windowIcon().isNull()
         if getattr(sys,"frozen",False):
             import PIL, psutil
             assert find_ffmpeg() and Path(find_ffmpeg()).is_file()
