@@ -1,6 +1,17 @@
-# jrcore-edgeAI v0.6.1 — JR-CORE MicroVision
+# jrcore-edgeAI v0.6.2 — JR-CORE MicroVision
 
-## Safe Shutdown update (native desktop v0.1.2)
+## Source-only recorder lease (native desktop v0.1.3)
+
+The new desktop sends POST /record/start with archive_preview=false.
+Preview JPEGs are still generated and served live, but not published into
+that recording lease's history (no duplicate preview archive on the wire).
+Legacy clients that omit the option retain the previous behavior. The
+descriptor reports archive_preview for the active lease. No new software
+dependencies, changes to camera/Hailo, or new installation of the shutdown
+helper. See the native desktop README for the latest commands.
+The protocol version is edge-v0.6.2.
+
+## Safe Shutdown update (native desktop v0.1.2; still supported)
 
 Use the latest shared branch, engine arguments and one-time helper installer
 in [desktop/README.md](../desktop/README.md). The engine runs unprivileged
@@ -10,7 +21,7 @@ and --recording-enabled on the dedicated 10.77.0.2 link. The server denies
 shutdown during another recording lease and denies new leases once a
 shutdown is queued. The fixed root-owned systemd helper waits 15 seconds
 and calls normal OS poweroff. No automatic shutdown on disconnect.
-The existing protocol identifier remains edge-v0.6.1 for compatibility.
+The protocol retains the edge-v0.6.x prefix for compatibility.
 No camera/Hailo model or data format changes. The service invocation was
 mock-tested only; physical Pi shutdown still needs a manual acceptance test.
 The following v0.6.0 and earlier notes are historical.
