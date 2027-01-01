@@ -38,7 +38,7 @@ class PairAttempt:
                     raise ValueError("Unsupported preview geometry")
             self.result.put(ConnectionResult(client,safe_shutdown=info.get("safe_shutdown") is True))
         except HTTPError as exc:
-            self.result.put(ConnectionResult(None,{401:"PIN incorrect",429:"Too many attempts; wait 60 seconds",503:"Start the Pi with --recording-enabled"}.get(exc.code,f"Pairing failed (HTTP {exc.code})")))
+            self.result.put(ConnectionResult(None,{401:"PIN incorrect",429:"Too many attempts; wait 60 seconds",503:"Start jrcore-edgeAI with --recording-enabled"}.get(exc.code,f"Pairing failed (HTTP {exc.code})")))
         except Exception as exc:
             self.result.put(ConnectionResult(None,str(exc)[:180]))
 
@@ -58,16 +58,16 @@ class ShutdownAttempt:
         try:
             reply=EdgeClient(client.url,client.token).post("/control/shutdown",{"confirm":"poweroff"})
             if reply.get("state")!="queued":
-                self.result.put(ShutdownResult(False,"Poweroff response unknown. Check the Pi before restarting.",True))
+                self.result.put(ShutdownResult(False,"Poweroff response unknown. Check jrcore-edgeAI before restarting.",True))
                 return
-            self.result.put(ShutdownResult(True,"Poweroff queued. Wait for the Pi to finish shutdown before unplugging."))
+            self.result.put(ShutdownResult(True,"Poweroff queued. Wait for jrcore-edgeAI to finish shutdown before unplugging."))
         except HTTPError as exc:
             messages={401:"Pair again before requesting poweroff.",403:"Safe Shutdown requires direct Ethernet (10.77.0.1).",
                       404:"Update jrcore-edgeAI to enable Safe Shutdown.",409:"Poweroff refused: active recorder or shutdown already pending.",
-                      503:"Poweroff helper unavailable. Check its Pi installation."}
-            self.result.put(ShutdownResult(False,messages.get(exc.code,"Poweroff status unknown. Check the Pi before restarting."),exc.code not in messages))
+                      503:"Poweroff helper unavailable. Check the jrcore-edgeAI installation."}
+            self.result.put(ShutdownResult(False,messages.get(exc.code,"Poweroff status unknown. Check jrcore-edgeAI before restarting."),exc.code not in messages))
         except Exception:
-            self.result.put(ShutdownResult(False,"Poweroff status unknown. Check the Pi before restarting.",True))
+            self.result.put(ShutdownResult(False,"Poweroff status unknown. Check jrcore-edgeAI before restarting.",True))
 
 class Receiver:
     def __init__(self,client):
