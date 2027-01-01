@@ -18,7 +18,7 @@ from widgets import VideoWidget, FacesWidget, fmt
 from camera_settings import CameraDialog
 import brand
 
-VERSION="0.1.7"
+VERSION="0.1.8"
 
 STYLE="""
 QWidget { font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 13px; color: #182a30; }
@@ -232,7 +232,7 @@ class Window(W.QMainWindow):
         self.session_label=ElideLabel("No active session");actions.addWidget(self.session_label,1)
         self.rec=button("Start recording","primary",icon="record");self.rec.clicked.connect(self.record_start);self.rec.setEnabled(False)
         self.stop_rec=button("Stop","danger",icon="stop");self.stop_rec.clicked.connect(self.record_stop);self.stop_rec.setEnabled(False)
-        self.power=button("Safe Shutdown","power",icon="power");self.power.clicked.connect(self.request_shutdown);self.power.setEnabled(False)
+        self.power=button("jrcore-edgeAI Shutdown","power",icon="power");self.power.clicked.connect(self.request_shutdown);self.power.setEnabled(False)
         self.power.setToolTip("Pair with a shutdown-enabled jrcore-edgeAI first.")
         actions.addWidget(self.rec);actions.addWidget(self.stop_rec)
         self.header_grid.addWidget(self.connection_group,0,0);self.header_grid.addWidget(self.actions_group,0,1)
@@ -401,26 +401,26 @@ class Window(W.QMainWindow):
     def request_shutdown(self):
         if not self.client or not self.safe_shutdown or self.shutdown_waiting or self.shutdown_job or self.closing:return
         busy=bool(self.recorder and self.recorder.thread.is_alive())
-        text=("Finish and save the active recording, then shut down jrcore-edgeAI?" if busy else
-              "Safely power off jrcore-edgeAI? The camera and live stream will stop.")
-        answer=W.QMessageBox.question(self,"Safe Shutdown",text+"\n\nDisconnecting or closing MicroVision does not shut down jrcore-edgeAI.",
+        text=("Finish and save the active recording, then power off the jrcore-edgeAI device?" if busy else
+              "Power off the jrcore-edgeAI device? The camera and live stream will stop.")
+        answer=W.QMessageBox.question(self,"jrcore-edgeAI Shutdown",text+"\n\nMicroVision stays open on this laptop. Disconnecting or closing MicroVision does not shut down jrcore-edgeAI.",
             W.QMessageBox.Yes|W.QMessageBox.No,W.QMessageBox.No)
         if answer!=W.QMessageBox.Yes:return
         self.shutdown_waiting=True
         self.rec.setEnabled(False);self.connect.setEnabled(False);self.power.setEnabled(False)
         if busy:
-            self.record_stop();self.notice.setText("Finalizing session before Safe Shutdown…")
+            self.record_stop();self.notice.setText("Finalizing session before jrcore-edgeAI Shutdown…")
         else:self.start_shutdown_request()
     def start_shutdown_request(self):
         self.shutdown_waiting=False
         self.shutdown_job=ShutdownAttempt(self.client)
-        self.notice.setText("Requesting authenticated Safe Shutdown…")
+        self.notice.setText("Requesting authenticated jrcore-edgeAI Shutdown…")
     def poll_shutdown(self,busy):
         if self.shutdown_waiting and not busy:
             state=self.recorder.snapshot() if self.recorder else {}
             if state.get("state")!="complete" or state.get("message")!="Session saved":
                 self.shutdown_waiting=False
-                self.notice.setText("Safe Shutdown cancelled: review the recording result before requesting again.")
+                self.notice.setText("jrcore-edgeAI Shutdown cancelled: review the recording result before requesting again.")
             else:self.start_shutdown_request()
         if self.shutdown_job:
             _,result=self.shutdown_job.result.get()
@@ -582,7 +582,7 @@ class Window(W.QMainWindow):
         self.camera_settings.setToolTip("Adjust live image before recording." if self.camera_controls else "Requires jrcore-edgeAI v0.6.3.")
         self.rec.setEnabled(bool(live and not busy and not self.closing and not pending and not camera_open));self.connect.setEnabled(not busy and not self.pair_job and not self.closing and not pending and not camera_open)
         self.power.setEnabled(bool(live and self.safe_shutdown and not pending and not self.closing and not camera_open))
-        self.power.setToolTip("Finalize recording, then request system poweroff." if self.safe_shutdown else "Requires jrcore-edgeAI v0.6.1 with --safe-shutdown.")
+        self.power.setToolTip("Safely power off the jrcore-edgeAI device after finalizing any recording. MicroVision stays open." if self.safe_shutdown else "Requires jrcore-edgeAI v0.6.1 with --safe-shutdown.")
 
         if self.recorder:
             state=self.recorder.snapshot();mode=state.get("state")

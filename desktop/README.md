@@ -1,16 +1,17 @@
-# JR-CORE MicroVision Desktop v0.1.7
+# JR-CORE MicroVision Desktop v0.1.8
 
 Native Qt operator console for the Raspberry Pi / Hailo jrcore-edgeAI v0.6.x protocol.
 Compact workspace update to the experimental native desktop, not a finished Windows release.
 No WebView2, Chromium, browser tabs, local web server, or AI model execution
 on the laptop. The existing browser dashboard remains available for debugging.
 
-## Compact workspace (v0.1.7)
+## Compact workspace (v0.1.8)
 
 Overlay toggles are grouped at the left of live video; fullscreen and camera
 settings are at the right. Recording controls remain in the session header.
-Safe Shutdown is isolated at the bottom-right; its existing confirmation and
-authorization are unchanged. Native vector icons require no extra packages.
+jrcore-edgeAI Shutdown is isolated at the bottom-right; its label and
+confirmation explicitly distinguish device poweroff from closing MicroVision.
+The existing authorization and safe poweroff behavior are unchanged. Native vector icons require no extra packages.
 
 - Wide windows use a resizable side-by-side live camera and face activity panel.
   Drag the splitter to choose a bigger camera or wider/auto-wrapping face grid.
@@ -79,21 +80,21 @@ authorization are unchanged. Native vector icons require no extra packages.
 
 ## Raspberry Pi
 
-Safe Shutdown requires jrcore-edgeAI v0.6.1 or later. Update to v0.6.2
+jrcore-edgeAI Shutdown requires jrcore-edgeAI v0.6.1 or later. Update to v0.6.2
 for source-only recording without redundant preview traffic. Update to
 v0.6.5 for live Ethernet throughput and camera controls. Stop the old
 engine with Ctrl+C (finish any recording first), then update the branch below.
-If jrcore-edgeAI v0.6.5 is already running, the v0.1.7 finalization UI is
+If jrcore-edgeAI v0.6.5 is already running, the v0.1.8 finalization UI is
 desktop-only: no device restart or update is required. The one-time root installer adds a fixed systemd
 poweroff helper and exact sudoers command for the non-root engine account;
 it does not start the helper, install an autostart unit, or power off the Pi.
 Without the installer/opt-in flag, ordinary streaming and recording remain
-compatible with v0.6.0, but Safe Shutdown is unavailable.
+compatible with v0.6.0, but jrcore-edgeAI Shutdown is unavailable.
 
 ```bash
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.7
+git switch desktop-v0.1.8
 git pull --ff-only
 cd edge
 # Only if not installed previously:
@@ -109,7 +110,7 @@ The Pi's raw archive is an unannotated 4K JPEG-derived stream, sampled at 10
 FPS by default; capture and AI remain targeted at 15 FPS. With recording
 inactive, the 4K encoder should remain idle.
 
-### Camera settings (v0.1.7)
+### Camera settings (v0.1.8)
 
 Pair normally and click Camera settings next to the live camera toolbar.
 The dialog reads supported control ranges from the configured camera, not
@@ -137,7 +138,7 @@ effect of a control on the very next frame.
 - Lens focus and aperture remain physical/manual on the HQ camera.
   Zoom/crop, sensor mode and resolution are intentionally not exposed.
 - Camera edits are blocked while a recording lease is active, and recording
-  and Safe Shutdown are blocked while a camera command is pending.
+  and jrcore-edgeAI Shutdown are blocked while a camera command is pending.
   Wait for exposure and colour to settle before starting a session.
 - Initial settings and sampled measured metadata are retained in session.json,
   telemetry events and data/camera_controls.csv, with observed source frame
@@ -150,7 +151,7 @@ Mock tests drive the same HTTP endpoint and native dialog; IMX477 physical
 controls (including anti-flicker availability), image quality and sustained
 frame rate still require acceptance testing.
 
-### Safe Shutdown
+### jrcore-edgeAI Shutdown
 
 The button is available only on a paired live connection to an opt-in
 v0.6.1+ engine. It asks for explicit confirmation. If recording, Stop
@@ -180,7 +181,7 @@ Use PowerShell in the existing repository clone:
 ```powershell
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.7
+git switch desktop-v0.1.8
 git pull --ff-only
 cd desktop
 py -3 -m venv .venv-desktop
