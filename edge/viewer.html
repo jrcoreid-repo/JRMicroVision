@@ -1,126 +1,343 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>JR-CORE MicroVision · Edge</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MicroVision · JR-CORE</title>
 <style>
-:root{color-scheme:dark;font:15px system-ui,sans-serif;background:#0b1018;color:#e8eef5}
-*{box-sizing:border-box}body{margin:0;padding:20px;max-width:1500px;margin-inline:auto}
-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:16px}
-h1{font-size:21px;letter-spacing:.015em;margin:0}h1 span{color:#7ac9ef}
-small,#state{color:#9daebf}#state{font-size:13px}
-.controls{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0}
-label{font-size:13px;color:#c6d4e0}button,a{color:#e8eef5;background:#172435;border:1px solid #304459;border-radius:7px;padding:8px 12px;text-decoration:none;cursor:pointer}
-.screen{position:relative;background:#020407;border:1px solid #293748;border-radius:12px;overflow:hidden;aspect-ratio:16/9}
-canvas{display:block;width:100%;height:100%;object-fit:contain}.overlay{position:absolute;top:10px;left:12px;padding:6px 10px;background:#07111bc9;border-radius:5px;font:12px ui-monospace,monospace}
-.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-top:14px}
-.metric{padding:13px;background:#111b29;border:1px solid #233347;border-radius:8px}
-.metric span{display:block;color:#8da8bc;font-size:11px;text-transform:uppercase;letter-spacing:.06em}
-.metric strong{display:block;font-size:21px;margin-top:4px;color:#77d3f5}
-table{border-collapse:collapse;width:100%;margin-top:12px;font-size:13px;font-variant-numeric:tabular-nums}
-th,td{text-align:left;padding:8px;border-bottom:1px solid #263545}th{color:#9fb2c1;font-weight:500}
-#cores{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}#cores span{flex:1;min-width:90px;color:#aac0cf;font-size:12px}
-meter{width:100%;height:10px;display:block}footer{margin-top:14px;color:#8195a8;font-size:12px}
-@media(max-width:600px){body{padding:10px}th,td{padding:5px}.metric strong{font-size:16px}}
+:root{color-scheme:dark;--bg:#0a0d12;--surface:#11161d;--line:#252e38;--muted:#8997a5;--text:#e9eef3;--accent:#65ebcb;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text);background:var(--bg)}
+*{box-sizing:border-box}
+body{margin:0}
+button,a,summary{-webkit-tap-highlight-color:transparent}
+button,a{font:inherit}
+button{cursor:pointer;color:var(--muted);background:transparent;border:1px solid transparent;border-radius:6px;padding:7px 12px;white-space:nowrap}
+button:hover,button:focus-visible,summary:focus-visible,a:focus-visible{color:var(--text);outline:2px solid #567a83;outline-offset:1px}
+button[aria-pressed=true]{color:var(--text);background:#1d2c30;border-color:#344b48}
+button[aria-pressed=true]::before{background:var(--accent)}
+.layer::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:#58616c;margin-right:8px;vertical-align:2px}
+.app{max-width:1500px;padding:0 24px 22px;margin:0 auto}
+.topbar{height:66px;display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:11px}
+.brand-mark{position:relative;width:26px;height:26px;border:2px solid var(--accent);border-radius:6px;display:grid;place-items:center}
+.brand-mark::after{content:"";width:9px;height:9px;background:var(--accent);border-radius:50%}
+.brand h1{font-size:17px;line-height:1.1;letter-spacing:.075em;margin:0;font-weight:680}
+.brand small{font-size:10px;color:var(--muted);letter-spacing:.12em}
+.connection{display:flex;align-items:center;gap:12px;font-size:12px;color:var(--muted)}
+.status-pill{display:inline-flex;align-items:center;gap:7px;font-weight:650;font-size:10px;letter-spacing:.12em;color:#e0b276}
+.status-pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.status-pill[data-state=live]{color:var(--accent)}
+.status-pill[data-state=mock]{color:#94b9f7}
+.workbench{padding-top:10px}
+.toolbar{min-height:49px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.layers{display:flex;gap:3px;align-items:center;flex-wrap:wrap}
+.tool-end{display:flex;align-items:center;gap:12px}
+.tool-end button{border-color:var(--line);color:var(--text)}
+.viewer{width:min(100%,calc((100dvh - 202px) * 16 / 9));max-width:100%;margin:auto}
+.screen{position:relative;background:#030608;border:1px solid var(--line);border-radius:8px;overflow:hidden;aspect-ratio:16/9}
+.screen canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#overlay{pointer-events:none}
+.camera-tag,.frame-tag{position:absolute;display:flex;align-items:center;gap:8px;font-size:10px;letter-spacing:.075em;background:#0b1017e8;color:#d5e0e9;border:1px solid #ffffff1a;border-radius:4px;padding:6px 9px;pointer-events:none;font-variant-numeric:tabular-nums}
+.camera-tag{top:12px;left:12px}
+.frame-tag{bottom:12px;right:12px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100% - 24px)}
+.camera-tag i{width:5px;height:5px;background:var(--accent);border-radius:50%}
+.frame-tag strong{font-weight:650;color:var(--accent)}
+.empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-size:13px;pointer-events:none}
+.empty[hidden]{display:none}
+.legend{position:absolute;bottom:12px;left:12px;background:#0b1017e8;border:1px solid #ffffff1a;border-radius:4px;font-size:10px;padding:7px 9px}
+.legend[hidden]{display:none}
+.gradient{height:5px;width:100px;margin-top:5px;border-radius:2px;background:linear-gradient(90deg,#1249be,#14d8dc,#6de267,#ffcd52,#fc5143)}
+.legend-range{display:flex;justify-content:space-between;color:var(--muted);font-size:9px;margin-top:2px}
+.strip{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin:14px 0 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:12px 0}
+.metric{min-width:0;padding:0 16px;border-left:1px solid var(--line)}
+.metric:first-child{border-left:0;padding-left:0}
+.metric-label{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);display:block}
+.metric strong{font-size:17px;font-weight:600;letter-spacing:-.025em;font-variant-numeric:tabular-nums;display:block;margin-top:1px;overflow-wrap:anywhere}
+.metric:first-child strong,.metric:nth-child(2) strong{color:var(--accent)}
+.metric small{font-size:10px;color:var(--muted);display:block;margin-top:1px}
+details{margin-top:10px}
+summary{cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;padding:11px 0;color:var(--muted);font-size:12px}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"+";font-size:18px;line-height:1}
+details[open] summary::after{content:"−"}
+.detail-body{padding:12px 0 6px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
+.detail-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.detail-head a{color:var(--accent);text-decoration:none}
+#cores{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}
+#cores span{flex:1;min-width:75px}
+meter{width:100%;height:6px;display:block;margin-top:6px}
+.table-wrap{overflow:auto}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;white-space:nowrap}
+th,td{font-size:12px;text-align:left;padding:7px 9px;border-bottom:1px solid var(--line)}
+th{font-weight:500;color:var(--muted)}
+td{color:var(--text)}
+#meshInfo{margin:14px 0;line-height:1.65}
+.note{font-size:11px;color:var(--muted);margin:12px 0 0}
+.workbench:fullscreen{background:var(--bg);display:flex;flex-direction:column;justify-content:center;padding:0 18px}
+.workbench:fullscreen .viewer{width:min(100%,calc((100dvh - 65px) * 16 / 9))}
+.workbench:fullscreen .toolbar{width:100%}
+@media(max-width:760px){
+ .app{padding:0 12px 16px}.topbar{height:56px}.brand h1{font-size:15px}.connection{gap:7px}.connection #version{display:none}
+ .toolbar{gap:5px;padding:5px 0}.layer{padding:6px 8px}.tool-end{gap:5px}.tool-end button{padding:6px 8px}
+ .viewer{width:100%}.strip{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 0}.metric{padding:0 9px}.metric:nth-child(4){border-left:0;padding-left:0}
+ .metric strong{font-size:15px}.camera-tag,.frame-tag{font-size:9px;padding:4px 6px}.camera-tag{top:6px;left:6px}.frame-tag{right:6px;bottom:6px}
+ .legend{bottom:32px;left:6px}
+}
+@media(max-height:460px) and (orientation:landscape){.viewer{width:min(100%,calc((100dvh - 110px) * 16 / 9))}}
 </style>
 </head>
 <body>
-<header><h1>JR-CORE <span>MicroVision</span></h1><div id="state">Connecting…</div></header>
-<div class="screen" id="screen"><canvas id="view" width="1280" height="720"></canvas><div class="overlay" id="frame">Waiting for camera</div></div>
-<div class="controls">
-<label><input type="checkbox" id="pose" checked> Skeleton</label>
-<label><input type="checkbox" id="face" checked> Face geometry</label>
-<label><input type="checkbox" id="mesh" checked> Dense landmarks</label>
-<label><input type="checkbox" id="heat"> Motion heatmap</label>
-<button id="fullscreen">Fullscreen</button><a href="/status" target="_blank" rel="noopener">Telemetry JSON</a>
+<div class="app">
+<header class="topbar">
+  <div class="brand"><span class="brand-mark" aria-hidden="true"></span><div><h1>MICROVISION</h1><small>JR-CORE LAB</small></div></div>
+  <div class="connection"><span id="version">Edge</span><span id="state" class="status-pill" data-state="wait" role="status">CONNECTING</span></div>
+</header>
+<main>
+<section class="workbench" id="workbench" aria-label="Live camera">
+  <div class="toolbar">
+    <div class="layers" aria-label="Overlay layers">
+      <button class="layer" id="pose" aria-pressed="true" title="Human pose">Pose</button>
+      <button class="layer" id="face" aria-pressed="true" title="Face detection and five-point geometry">Face</button>
+      <button class="layer" id="mesh" aria-pressed="true" title="Dense facial landmarks">Mesh</button>
+      <button class="layer" id="heat" aria-pressed="false" title="Sampled image-space luma change">Motion</button>
+    </div>
+    <div class="tool-end"><button id="fullscreen">Fullscreen</button></div>
+  </div>
+  <div class="viewer" id="viewer">
+    <div class="screen" id="screen">
+      <canvas id="view" width="1280" height="720" aria-label="Live preview"></canvas>
+      <canvas id="overlay" width="1280" height="720" aria-hidden="true"></canvas>
+      <div class="empty" id="empty">Waiting for camera</div>
+      <div class="camera-tag"><i aria-hidden="true"></i><span id="camera">CAMERA</span></div>
+      <div id="frame" class="frame-tag">—</div>
+      <div class="legend" id="legend" hidden>Motion · luma change<div class="gradient"></div><div class="legend-range"><span>0%</span><span>40%+</span></div></div>
+    </div>
+  </div>
+</section>
+<div class="strip" aria-label="System metrics">
+  <div class="metric"><span class="metric-label">Capture</span><strong id="capture">—</strong><small id="resolution">Source</small></div>
+  <div class="metric"><span class="metric-label">AI</span><strong id="ai">—</strong><small id="aiWindow">Sustained</small></div>
+  <div class="metric"><span class="metric-label">Latency P95</span><strong id="latency">—</strong><small>AI pipeline</small></div>
+  <div class="metric"><span class="metric-label">CPU</span><strong id="cpu">—</strong><small>30-sample avg</small></div>
+  <div class="metric"><span class="metric-label">Memory</span><strong id="ram">—</strong><small id="ramTotal">System</small></div>
+  <div class="metric"><span class="metric-label">Temperature</span><strong id="temp">—</strong><small>CPU</small></div>
 </div>
-<div class="metrics" id="metrics"></div><div id="cores"></div>
-<table><thead><tr><th>Stage</th><th>FPS / Hz</th><th>Skipped</th><th>Last ms</th><th>Age s</th></tr></thead><tbody id="stages"></tbody></table>
-<div id="meshInfo"></div>
-<table id="timingTable" hidden><thead><tr><th>AI stage</th><th>Last ms</th><th>Mean ms</th><th>P95 ms</th><th>Samples</th></tr></thead><tbody id="timings"></tbody></table>
-<footer>Local LAN · 720p default preview · Clean full-resolution archive via record_client.py. Motion means image-space luma change, not emotion or student engagement.</footer>
+<details id="diagnostics">
+  <summary>Diagnostics</summary>
+  <div class="detail-body">
+    <div class="detail-head"><span id="config">—</span><a href="/status" target="_blank" rel="noopener">Telemetry JSON ↗</a></div>
+    <div id="cores"></div>
+    <div class="table-wrap"><table><thead><tr><th>Stage</th><th>FPS / Hz</th><th>Sustained</th><th>Skipped</th><th>Last ms</th><th>Age s</th></tr></thead><tbody id="stages"></tbody></table></div>
+    <div id="meshInfo"></div>
+    <div class="table-wrap" id="timingTable" hidden><table><thead><tr><th>AI stage</th><th>Last ms</th><th>Mean ms</th><th>P95 ms</th><th>Samples</th></tr></thead><tbody id="timings"></tbody></table></div>
+    <p class="note">Motion is sampled image-space luma change, not emotion or engagement. Counts are current observations, not unique people.</p>
+  </div>
+</details>
+</main>
+</div>
 <script>
 "use strict";
-const $=id=>document.getElementById(id), canvas=$("view"), ctx=canvas.getContext("2d");
+const $=id=>document.getElementById(id);
+const videoCanvas=$("view"),overlay=$("overlay"),videoCtx=videoCanvas.getContext("2d",{alpha:false}),ctx=overlay.getContext("2d");
+const decoder=new TextDecoder(), sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const edges=[[0,1],[0,2],[1,3],[2,4],[5,6],[5,7],[7,9],[6,8],[8,10],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
-let last=0,motion=null,status={},lastBitmap=null,lastHeader=null;
-$("fullscreen").onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else $("screen").requestFullscreen?.()};
-function draw(){
- if(!lastBitmap)return;
- const w=canvas.width=lastBitmap.width,h=canvas.height=lastBitmap.height;
- ctx.drawImage(lastBitmap,0,0,w,h);
- if($("heat").checked&&motion?.grid&&lastHeader.frame_id>=motion.frame_id&&lastHeader.frame_id-motion.frame_id<=12){
-  const rows=motion.grid, rh=h/rows.length,rw=w/rows[0].length;
-  rows.forEach((row,y)=>row.forEach((v,x)=>{if(v>.01){ctx.fillStyle="rgba("+Math.round(255*Math.min(1,v/.4))+",70,35,"+Math.min(.65,v*1.5)+")";ctx.fillRect(x*rw,y*rh,rw+1,rh+1)}}));
- }
- const data=lastHeader.analysis;
- if(!data)return;
- function mark(items,color,skeleton){
-  ctx.strokeStyle=color;ctx.fillStyle=color;ctx.lineWidth=Math.max(1,w/640);
-  for(const d of items){
-   const [x1,y1,x2,y2]=d.box;ctx.strokeRect(x1*w,y1*h,(x2-x1)*w,(y2-y1)*h);
-   const pts=d.points||[];
-   if(skeleton){for(const [a,b] of edges){if(pts[a]?.[2]>.4&&pts[b]?.[2]>.4){ctx.beginPath();ctx.moveTo(pts[a][0]*w,pts[a][1]*h);ctx.lineTo(pts[b][0]*w,pts[b][1]*h);ctx.stroke()}}}
-   for(const [x,y,c] of pts){if(c>.4){ctx.beginPath();ctx.arc(x*w,y*h,Math.max(2,w/450),0,Math.PI*2);ctx.fill()}}
-  }
- }
- if($("pose").checked)mark(data.poses||[],"#50e1a7",true);
- if($("face").checked)mark(data.faces||[],"#f7c86a",false);
- if($("mesh").checked){
-   ctx.fillStyle="#76e5fc";
-   // Z is model-relative geometry, NOT per-point confidence.
-   for(const face of data.faces||[]){
-      if(face.mesh_status!=="ok")continue;
-      const size=Math.max(1,w/1000);
-      for(const [x,y] of face.mesh||[]){if(x>=0&&x<=1&&y>=0&&y<=1)ctx.fillRect(x*w,y*h,size,size)}
-   }
+const contours=[[33,160,158,133,153,144,33],[263,385,387,362,380,373,263],[61,40,37,0,267,270,291,321,314,17,84,91,61]];
+const layers={pose:true,face:true,mesh:true,heat:false};
+let last=0,lastHeader=null,status={},motion=null,lastPacketAt=0,connected=false;
+let heatCanvas=document.createElement("canvas"),heatCtx=heatCanvas.getContext("2d"),heatPixels=null,heatFrame=-1;
+let heatFetchedAt=0;
+const colors=["#70e6cf","#f0cb87","#d1fff7"];
+const colorStops=[[18,73,190],[20,216,220],[109,226,103],[255,205,82],[252,81,67]];
+const heatLut=new Uint8ClampedArray(256*4);
+for(let i=0;i<256;i++){
+ const t=i/255*4,j=Math.min(3,Math.floor(t)),f=t-j;
+ for(let c=0;c<3;c++)heatLut[i*4+c]=Math.round(colorStops[j][c]*(1-f)+colorStops[j+1][c]*f);
+ heatLut[i*4+3]=i===0?0:Math.round(166*Math.pow(i/255,.67));
+}
+function setText(id,txt){const el=$(id);const value=String(txt);if(el.textContent!==value)el.textContent=value}
+function health(){
+ const live=connected&&lastPacketAt>0&&performance.now()-lastPacketAt<2500;
+ const state=live?(status.mock?"mock":"live"):"wait";
+ $("state").dataset.state=state;
+ setText("state",live?(status.mock?"MOCK":"LAN LIVE"):lastPacketAt?"RECONNECTING":"CONNECTING");
+ if(!live&&lastHeader){lastHeader=null;ctx.clearRect(0,0,overlay.width,overlay.height);$("legend").hidden=true;setText("frame","WAITING FOR FRESH FRAME")}
+}
+function resizeIfNeeded(w,h){
+ if(videoCanvas.width!==w||videoCanvas.height!==h){
+  videoCanvas.width=overlay.width=w;videoCanvas.height=overlay.height=h;
+  $("screen").style.aspectRatio=w+"/"+h;
  }
 }
-for(const id of ["pose","face","mesh","heat"])$(id).onchange=draw;
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function valid(p){return p&&Number.isFinite(p[0])&&Number.isFinite(p[1])&&p[0]>=0&&p[0]<=1&&p[1]>=0&&p[1]<=1}
+function corner(box,w,h,ratio=.19){
+ if(!box||box.length!==4||!box.every(Number.isFinite))return;
+ const x1=box[0]*w,y1=box[1]*h,x2=box[2]*w,y2=box[3]*h;
+ const l=Math.max(2,Math.min(24*w/1280,Math.min(x2-x1,y2-y1)*ratio));
+ if(x2<=x1||y2<=y1)return;
+ for(const [x,y,dx,dy] of [[x1,y1,1,1],[x2,y1,-1,1],[x2,y2,-1,-1],[x1,y2,1,-1]]){
+  ctx.moveTo(x+dx*l,y);ctx.lineTo(x,y);ctx.lineTo(x,y+dy*l);
+ }
+}
+function prepareHeat(data){
+ if(!data?.grid?.length||!data.grid[0]?.length||data.frame_id===heatFrame)return;
+ const grid=data.grid,h=grid.length,w=grid[0].length;
+ if(w>128||h>128||grid.some(r=>r.length!==w))return;
+ if(heatCanvas.width!==w||heatCanvas.height!==h||!heatPixels){
+  heatCanvas.width=w;heatCanvas.height=h;heatPixels=heatCtx.createImageData(w,h);
+ }
+ const pixels=heatPixels.data;
+ let offset=0;
+ for(const row of grid)for(const v of row){
+  const i=Number.isFinite(v)&&v>.01?Math.round(Math.min(1,v/.4)*255)*4:0;
+  pixels[offset++]=heatLut[i];pixels[offset++]=heatLut[i+1];pixels[offset++]=heatLut[i+2];pixels[offset++]=heatLut[i+3];
+ }
+ heatCtx.putImageData(heatPixels,0,0);heatFrame=data.frame_id;
+}
+function drawOverlay(){
+ if(!lastHeader)return;
+ const w=overlay.width,h=overlay.height,s=Math.max(.65,w/1280);
+ ctx.clearRect(0,0,w,h);
+ const age=motion&&lastHeader.frame_id-motion.frame_id;
+ const heatValid=layers.heat&&motion?.grid&&heatFrame===motion.frame_id&&age>=0&&age<=12&&performance.now()-heatFetchedAt<1000;
+ $("legend").hidden=!heatValid;
+ if(heatValid){ctx.imageSmoothingEnabled=true;ctx.drawImage(heatCanvas,0,0,w,h)}
+ const a=lastHeader.analysis;if(!a)return;
+ ctx.lineCap="round";ctx.lineJoin="round";
+ if(layers.pose){
+  const poses=a.poses||[];
+  ctx.strokeStyle=colors[0];ctx.lineWidth=1.45*s;ctx.globalAlpha=.88;ctx.beginPath();
+  for(const p of poses){
+   const pts=p.points||[];
+   for(const [i,j] of edges){const x=pts[i],y=pts[j];if(valid(x)&&valid(y)&&x[2]>.4&&y[2]>.4){ctx.moveTo(x[0]*w,x[1]*h);ctx.lineTo(y[0]*w,y[1]*h)}}
+  }
+  ctx.stroke();
+  ctx.fillStyle=colors[0];ctx.beginPath();
+  for(const p of poses)for(const pt of p.points||[])if(valid(pt)&&pt[2]>.4){const r=1.9*s;ctx.moveTo(pt[0]*w+r,pt[1]*h);ctx.arc(pt[0]*w,pt[1]*h,r,0,Math.PI*2)}
+  ctx.fill();
+  ctx.globalAlpha=.5;ctx.lineWidth=1*s;ctx.beginPath();
+  for(const p of poses)corner(p.box,w,h,.09);
+  ctx.stroke();ctx.globalAlpha=1;
+ }
+ if(layers.face){
+  ctx.strokeStyle=colors[1];ctx.lineWidth=1.6*s;ctx.beginPath();
+  for(const f of a.faces||[])corner(f.box,w,h);
+  ctx.stroke();
+  ctx.fillStyle=colors[1];
+  for(const f of a.faces||[]){
+   if(layers.mesh&&f.mesh_status==="ok")continue;
+   for(const pt of f.points||[])if(valid(pt)&&pt[2]>.4)ctx.fillRect(pt[0]*w-s,pt[1]*h-s,2*s,2*s);
+  }
+ }
+ if(layers.mesh){
+  ctx.fillStyle=colors[2];ctx.globalAlpha=.85;
+  const d=1.15*s;
+  for(const f of a.faces||[]){
+   if(f.mesh_status!=="ok")continue;
+   for(const pt of f.mesh||[])if(valid(pt))ctx.fillRect(pt[0]*w-d/2,pt[1]*h-d/2,d,d);
+  }
+  ctx.strokeStyle=colors[0];ctx.globalAlpha=.58;ctx.lineWidth=.9*s;ctx.beginPath();
+  for(const f of a.faces||[]){
+   if(f.mesh_status!=="ok"||!f.mesh||!f.box||(f.box[2]-f.box[0])*w<72*s)continue;
+   for(const path of contours){
+    let pen=false;
+    for(const i of path){const pt=f.mesh[i];if(!valid(pt)){pen=false;continue}if(pen)ctx.lineTo(pt[0]*w,pt[1]*h);else ctx.moveTo(pt[0]*w,pt[1]*h);pen=true}
+   }
+  }
+  ctx.stroke();ctx.globalAlpha=1;
+ }
+}
+for(const id of Object.keys(layers))$(id).onclick=()=>{
+ layers[id]=!layers[id];$(id).setAttribute("aria-pressed",String(layers[id]));
+ if(id==="heat"&&!layers.heat){motion=null;heatFrame=-1}
+ drawOverlay();
+};
+$("fullscreen").onclick=async()=>{
+ try{if(document.fullscreenElement)await document.exitFullscreen();else if($("workbench").requestFullscreen)await $("workbench").requestFullscreen()}catch(e){setText("fullscreen","Unavailable")}
+};
+document.addEventListener("fullscreenchange",()=>setText("fullscreen",document.fullscreenElement?"Exit fullscreen":"Fullscreen"));
+function parsePacket(bytes){
+ if(bytes.byteLength<5)throw Error("short packet");
+ const n=new DataView(bytes).getUint32(0,true);
+ if(n<2||n>=bytes.byteLength-4||n>2*1024*1024)throw Error("invalid packet");
+ const header=JSON.parse(decoder.decode(new Uint8Array(bytes,4,n)));
+ if(!Number.isSafeInteger(header.frame_id)||header.frame_id<1)throw Error("invalid frame");
+ // The server checks sequence and timestamp; never draw nonmatching metadata.
+ if(header.analysis&&(header.analysis.frame_id!==header.frame_id||header.analysis.sensor_ns!==header.sensor_ns))header.analysis=null;
+ return {header,jpeg:new Uint8Array(bytes,4+n)};
+}
 async function video(){
  let emptySince=0;
  while(true){
+  if(document.hidden){await sleep(250);continue}
   try{
    const res=await fetch("/frame?after="+last,{cache:"no-store"});
-   if(res.status===204){if(!emptySince)emptySince=performance.now();if(performance.now()-emptySince>3000){last=0;emptySince=0}await sleep(20);continue}
-   emptySince=0;
-   if(!res.ok)throw Error(res.status);
-   const bytes=await res.arrayBuffer(), n=new DataView(bytes).getUint32(0,true);
-   if(n>bytes.byteLength-4||n>2*1024*1024)throw Error("invalid frame");
-   const header=JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,4,n)));
-   const bitmap=await createImageBitmap(new Blob([bytes.slice(4+n)],{type:"image/jpeg"}));
-   lastBitmap?.close();lastBitmap=bitmap;lastHeader=header;last=header.frame_id;draw();
+   if(res.status===204){
+    if(!emptySince)emptySince=performance.now();
+    if(performance.now()-emptySince>3000){last=0;emptySince=0}
+    health();await sleep(20);continue;
+   }
+   emptySince=0;if(!res.ok)throw Error(res.status);
+   const {header,jpeg}=parsePacket(await res.arrayBuffer());
+   const bitmap=await createImageBitmap(new Blob([jpeg],{type:"image/jpeg"}));
+   try{resizeIfNeeded(bitmap.width,bitmap.height);videoCtx.drawImage(bitmap,0,0)}finally{bitmap.close()}
+   if(last&&header.frame_id<last){motion=null;heatFrame=-1}
+   lastHeader=header;last=header.frame_id;lastPacketAt=performance.now();connected=true;
+   $("empty").hidden=true;health();drawOverlay();
    const a=header.analysis;
-   $("frame").textContent="#"+last+" · "+(a?("matched · "+a.poses.length+" pose / "+a.faces.length+" face"+(a.mesh_counts?" / "+a.mesh_counts.accepted+" mesh":"")):"clean preview");
-  }catch(e){$("frame").textContent="Reconnecting…";last=0;await sleep(600)}
+   setText("frame",a?("POSE "+(a.poses||[]).length+"  ·  FACE "+(a.faces||[]).length+"  ·  MESH "+(a.mesh_counts?.accepted??0)):"CLEAN PREVIEW");
+  }catch(e){connected=false;last=0;motion=null;heatFrame=-1;lastHeader=null;ctx.clearRect(0,0,overlay.width,overlay.height);$("legend").hidden=true;health();setText("frame","RECONNECTING");await sleep(600)}
  }
 }
-function tile(label,value){const d=document.createElement("div");d.className="metric";const s=document.createElement("span"),b=document.createElement("strong");s.textContent=label;b.textContent=value;d.append(s,b);return d}
+function fmt(v,unit="",digits=1){return typeof v==="number"&&Number.isFinite(v)?v.toFixed(digits)+unit:"—"}
+function rows(id,items){$(id).replaceChildren(...items.map(values=>{const tr=document.createElement("tr");for(const value of values){const td=document.createElement("td");td.textContent=value??"—";tr.append(td)}return tr}))}
+function diagnostics(){
+ if(!$("diagnostics").open||!status.stages)return;
+ const sys=status.system||{},a=status.analysis,counts=a?.mesh_counts;
+ setText("config",[status.version,"AI "+status.ai,status.mesh_overlap?"Overlap "+status.mesh_workers+"T":null,status.detector_preprocess?status.detector_preprocess.toUpperCase():null,"Grid "+(status.face_grid??1),status.archive_enabled?"Archive on":"Archive off",a?.frame_id!=null?"Frame #"+a.frame_id:null].filter(Boolean).join(" · "));
+ $("cores").replaceChildren(...Object.entries(sys.cpu_percent||{}).map(([core,v])=>{const x=document.createElement("span"),m=document.createElement("meter");m.min=0;m.max=100;m.value=v;x.textContent=core+" "+v+"%";x.append(m);return x}));
+ rows("stages",Object.entries(status.stages).map(([name,v])=>[name,v.fps,v.fps_sustained,v.skipped,v.last_ms,v.age_s]));
+ setText("meshInfo",counts?("Mesh: "+counts.accepted+" accepted / "+counts.attempted+" attempted / "+counts.detected+" detected · small "+counts.skipped_small+" · budget "+counts.skipped_budget+" · expired "+counts.skipped_expired+" · low presence "+counts.below_presence+(counts.ready_at_pose_end!=null?" · ready after pose "+counts.ready_at_pose_end+"/"+counts.attempted:"")+(counts.roi_details?.length?" · ROI "+counts.roi_details.map(r=>r.source.join("×")+" → "+r.square+"² / factor "+r.stage_factor).join(", "):"")):"");
+ const times=a?.rolling_ms||{};$("timingTable").hidden=!Object.keys(times).length;
+ rows("timings",Object.entries(times).map(([name,v])=>[name,a.timings_ms?.[name],v.mean,v.p95,v.samples]));
+}
+$("diagnostics").addEventListener("toggle",diagnostics);
 async function telemetry(){
  while(true){
+  if(document.hidden){await sleep(1000);continue}
   try{
-   status=await (await fetch("/status",{cache:"no-store"})).json();
-   motion=await (await fetch("/motion",{cache:"no-store"})).json();
+   const res=await fetch("/status",{cache:"no-store"});if(!res.ok)throw Error(res.status);
+   status=await res.json();health();
    if(status.stages){
-    const s=status.stages,sys=status.system||{};
-    $("state").textContent=(status.mock?"SYNTHETIC":"LAN LIVE")+" · "+status.version+" · AI "+status.ai+(status.mesh_preprocess?" · "+status.mesh_preprocess.toUpperCase():"")+(status.mesh_overlap?" · overlap "+status.mesh_workers+"T":"");
-    $("metrics").replaceChildren(tile("Capture resolution",status.resolution.join(" × ")),tile("Capture FPS",s.capture.fps??"—"),tile("Archive Mbps",status.archive_enabled?(s.jpeg4k?.mbps??"—"):"off"),tile("AI FPS",s.hailo?.fps??"off"),tile("CPU temperature",sys.temperature_c==null?"—":sys.temperature_c+" °C"),tile("RAM",sys.ram_used_mib==null?"—":sys.ram_used_mib+" MiB"),tile("CPU 30-sample avg",sys.cpu_avg_30_samples==null?"—":sys.cpu_avg_30_samples+"%"));
-    $("cores").replaceChildren(...Object.entries(sys.cpu_percent||{}).map(([core,v])=>{const x=document.createElement("span"),m=document.createElement("meter");m.min=0;m.max=100;m.value=v;x.textContent=core+" "+v+"%";x.append(m);return x}));
-    $("stages").replaceChildren(...Object.entries(s).map(([name,v])=>{const tr=document.createElement("tr");for(const item of [name,v.fps??"—",v.skipped,v.last_ms,v.age_s??"—"]){const td=document.createElement("td");td.textContent=item;tr.append(td)}return tr}));
-    const a=status.analysis, counts=a?.mesh_counts;
-    $("meshInfo").textContent=counts?("Mesh: "+counts.accepted+" accepted / "+counts.attempted+" attempted / "+counts.detected+" detected · small "+counts.skipped_small+" · budget "+counts.skipped_budget+" · expired "+counts.skipped_expired+" · low presence "+counts.below_presence+(counts.ready_at_pose_end!=null?" · ready after pose "+counts.ready_at_pose_end+"/"+counts.attempted:"")+(counts.roi_details?.length?" · ROI "+counts.roi_details.map(r=>r.source.join("×")+" → "+r.square+"² / factor "+r.stage_factor).join(", "):"")):"";
-    const times=a?.rolling_ms||{};
-    $("timingTable").hidden=!Object.keys(times).length;
-    $("timings").replaceChildren(...Object.entries(times).map(([name,v])=>{const tr=document.createElement("tr");for(const item of [name,a.timings_ms?.[name]??"—",v.mean,v.p95,v.samples]){const td=document.createElement("td");td.textContent=item;tr.append(td)}return tr}));
-
+    const s=status.stages,sys=status.system||{},a=status.analysis;
+    setText("version",status.version||"Edge");
+    const preview=status.preview||[videoCanvas.width,videoCanvas.height];
+    setText("camera","CAMERA · "+preview[0]+"×"+preview[1]);
+    setText("capture",fmt(s.capture?.fps_sustained??s.capture?.fps," fps"));
+    setText("resolution",(status.resolution||[]).join(" × ")+" source");
+    setText("ai",status.ai==="off"?"Off":fmt(s.hailo?.fps_sustained??s.hailo?.fps," fps"));
+    setText("aiWindow",s.hailo?.fps_window_s?Math.round(s.hailo.fps_window_s)+" s window":"Sustained");
+    setText("latency",fmt(a?.rolling_ms?.total?.p95," ms"));
+    setText("cpu",fmt(sys.cpu_avg_30_samples,"%"));
+    setText("ram",fmt(sys.ram_used_mib==null?null:sys.ram_used_mib/1024," GiB",2));
+    setText("ramTotal",sys.ram_total_mib?fmt(sys.ram_total_mib/1024," GiB total",1):"System");
+    setText("temp",fmt(sys.temperature_c," °C"));
+    diagnostics();
    }
-   if(last>0&&status.stages?.preview?.count===0)last=0;
-  }catch(e){$("state").textContent="Disconnected"}
-  await sleep(1000)
+  }catch(e){health()}
+  await sleep(1000);
  }
 }
-video();telemetry();
+async function heatLoop(){
+ while(true){
+  if(document.hidden||!layers.heat){await sleep(200);continue}
+  try{
+   const res=await fetch("/motion",{cache:"no-store"});if(!res.ok)throw Error(res.status);
+   const next=await res.json();
+   if(layers.heat){motion=next;heatFetchedAt=performance.now();prepareHeat(next)}
+  }catch(e){motion=null;heatFrame=-1;drawOverlay()}
+  await sleep(180);
+ }
+}
+video();telemetry();heatLoop();
 </script>
 </body>
 </html>
