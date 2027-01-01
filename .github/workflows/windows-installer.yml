@@ -1,0 +1,87 @@
+name: Windows Installer v0.1.9 beta
+
+on:
+  push:
+    branches:
+      - release/windows-v0.1.9
+    paths:
+      - '.github/workflows/windows-installer.yml'
+      - 'desktop/**'
+      - 'edge/export_session.py'
+      - 'edge/record_session.py'
+      - 'edge/record_protocol.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-installer-v0.1.9
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/release/windows-v0.1.9'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+          }
+      - name: Build and smoke-test installer
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          .\desktop\build_installer.ps1
+      - name: Upload Windows installer and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: JR-CORE-MicroVision-0.1.9-beta-Windows-x64
+          path: |
+            desktop/installer-dist/*-Setup.exe
+            desktop/installer-dist/*-Setup.exe.sha256
+          if-no-files-found: error
+      - name: Upload installation diagnostic log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-install-test-log
+          path: desktop/installer-dist/install-test.log
+          if-no-files-found: ignore
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: JR-CORE-MicroVision-0.1.9-beta-Windows-x64
+          path: release-assets
+      - name: Publish Windows beta release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum -c *.sha256
+          cd ..
+          gh release create desktop-v0.1.9-beta \
+            release-assets/*-Setup.exe release-assets/*-Setup.exe.sha256 \
+            --target "$GITHUB_SHA" \
+            --title "JR-CORE MicroVision v0.1.9 Beta - Windows Installer" \
+            --notes-file desktop/installer/release_notes.md \
+            --prerelease
