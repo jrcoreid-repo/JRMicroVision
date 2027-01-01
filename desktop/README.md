@@ -1,9 +1,17 @@
-# JR-CORE MicroVision Desktop v0.1.9
+# JR-CORE MicroVision Desktop v0.1.10
 
 Native Qt operator console for the Raspberry Pi / Hailo jrcore-edgeAI v0.6.x protocol.
 Compact workspace update to the experimental native desktop, not a finished Windows release.
 No WebView2, Chromium, browser tabs, local web server, or AI model execution
 on the laptop. The existing browser dashboard remains available for debugging.
+
+## Windows v0.1.10 hotfix
+
+FFmpeg uses CREATE_NO_WINDOW on Windows with redirected standard streams.
+The existing post-recording rendering status remains visible in the GUI,
+and encoding errors are propagated to the recorder's error state. No codec,
+output format, recording data, or Pi engine changes. The packaged smoke
+test now invokes FFmpeg with the same hidden-process helper.
 
 ## Compact workspace (v0.1.9)
 
@@ -230,7 +238,7 @@ is required for the end user of a correctly built and tested package.
 The Windows beta release branch adds an Inno Setup per-user x64 installer.
 From a Windows machine with Python 3.12 and Inno Setup 6 available, run
 `powershell -ExecutionPolicy Bypass -File .\build_installer.ps1`.
-The GitHub Actions workflow on `release/windows-v0.1.9` builds it, checks
+The GitHub Actions workflow on `release/windows-v0.1.10` builds it, checks
 the packaged and installed app startup and uninstall, and publishes a beta
 release with a SHA-256 checksum only after those checks pass.
 See https://github.com/jrcoreid-repo/JRMicroVision/releases for the installer.
