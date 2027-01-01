@@ -1,3 +1,20 @@
+# jrcore-edgeAI v0.6.1 — JR-CORE MicroVision
+
+## Safe Shutdown update (native desktop v0.1.2)
+
+Use the latest shared branch, engine arguments and one-time helper installer
+in [desktop/README.md](../desktop/README.md). The engine runs unprivileged
+and never executes a user-supplied shell command. Only a paired operator at
+10.77.0.1 can confirm POST /control/shutdown; it requires --safe-shutdown
+and --recording-enabled on the dedicated 10.77.0.2 link. The server denies
+shutdown during another recording lease and denies new leases once a
+shutdown is queued. The fixed root-owned systemd helper waits 15 seconds
+and calls normal OS poweroff. No automatic shutdown on disconnect.
+The existing protocol identifier remains edge-v0.6.1 for compatibility.
+No camera/Hailo model or data format changes. The service invocation was
+mock-tested only; physical Pi shutdown still needs a manual acceptance test.
+The following v0.6.0 and earlier notes are historical.
+
 # JR-CORE MicroVision — Edge v0.6.0 (experimental)
 
 ## Current release: paired desktop viewer, live drawn archive and independent OLED
