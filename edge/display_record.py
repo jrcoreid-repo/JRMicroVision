@@ -3,9 +3,9 @@ import csv
 from record_session import MJPEGMatroska, sync_close, utc
 
 class DisplayArchive:
-    def __init__(self,folder,seconds):
+    def __init__(self,folder,seconds,width=1280,height=720,fps=15):
         self.root=folder/"display";self.root.mkdir()
-        self.seconds=seconds;self.first=None;self.last=None;self.last_id=None
+        self.seconds=seconds;self.width=width;self.height=height;self.fps=fps;self.first=None;self.last=None;self.last_id=None
         self.bucket=None;self.video=None;self.index=None;self.count=0;self.gaps=0
     def close_part(self):
         if self.video is None:return
@@ -21,7 +21,7 @@ class DisplayArchive:
         if bucket!=self.bucket:
             self.close_part();self.bucket=bucket
             self.part=self.root/f"part_{bucket+1:04d}.partial";self.part.mkdir()
-            self.video=MJPEGMatroska(self.part/"display_preview.mkv",1280,720,15)
+            self.video=MJPEGMatroska(self.part/"display_preview.mkv",self.width,self.height,self.fps)
             self.index=(self.part/"frames.csv").open("x",newline="",encoding="utf-8",buffering=1)
             self.writer=csv.writer(self.index);self.writer.writerow(["frame_id","sensor_ns","pts_ms","jpeg_offset","jpeg_bytes","source_id_gap","received_utc"])
         offset,ms=self.video.write(jpeg,sensor_ns)
