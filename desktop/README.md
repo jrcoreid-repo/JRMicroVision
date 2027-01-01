@@ -1,9 +1,29 @@
-# JR-CORE MicroVision Desktop v0.1.0
+# JR-CORE MicroVision Desktop v0.1.1
 
 Native Qt operator console for the Raspberry Pi / Hailo Edge v0.6.x protocol.
-This is the first experimental desktop build, not a finished Windows release.
+Compact workspace update to the experimental native desktop, not a finished Windows release.
 No WebView2, Chromium, browser tabs, local web server, or AI model execution
 on the laptop. The existing browser dashboard remains available for debugging.
+
+## Compact workspace (v0.1.1)
+
+- Wide windows use a resizable side-by-side live camera and face activity panel.
+  Drag the splitter to choose a bigger camera or wider/auto-wrapping face grid.
+  At narrow widths the layout stacks vertically. Face cards have independent
+  scrolling, so the camera stays visible with many tracks.
+- Edge and desktop telemetry are one slim inline strip (wraps on narrow screens).
+  Credentials disappear after successful pairing. Session paths/errors use
+  a compact footer with full text in the tooltip and a folder shortcut.
+- True fullscreen is aspect-fit without a permanent toolbar; Esc or the
+  floating exit button returns. No image stretching or clipping.
+- The user-supplied logo is embedded as the original WebP bytes, converted to
+  PNG once for Qt and padded without redrawing for a multi-resolution ICO.
+  Window/taskbar icon and EXE icon use the same assets; run the build script
+  again to apply the EXE icon. Windows taskbar behavior/packaging still needs
+  native validation.
+- No Pi camera, Hailo, network protocol or recording pipeline changes in this
+  UI-only release. A larger painted viewport may marginally change laptop
+  CPU use; measure on the target Windows machine.
 
 ## Architecture
 
@@ -56,7 +76,7 @@ Use PowerShell in the existing repository clone:
 ```powershell
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.0
+git switch desktop-v0.1.1
 git pull --ff-only
 cd desktop
 py -3 -m venv .venv-desktop
