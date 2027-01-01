@@ -56,7 +56,7 @@ def main():
     print('Latest face short sides in 4K pixels:',samples[-1][0]["source_face_min_px"])
     print('Latest 120-frame timings (ms):')
     for k,v in (last.get("analysis") or {}).get("rolling_ms",{}).items():
-        if k in ("preprocess","face_infer","pose_infer","mesh_preprocess","mesh_prepare_wait","mesh_infer","tile_preprocess","total"):
+        if k in ("preprocess","face_infer","pose_infer","mesh_preprocess","mesh_prepare_wait","mesh_infer","tile_preprocess","face_activity","total"):
             print(f'  {k:20s} mean {v["mean"]:7.2f}  p95 {v["p95"]:7.2f}')
 
 
