@@ -69,7 +69,7 @@ def export_csv(session):
         expr=writer("expression_scores.csv",BASE+["track_id","score_mode"]+list(LABELS))
         motion=writer("motion_heatmap.csv.gz",BASE+["changed_fraction","interval_ms"]+[f"cell_{y}_{x}" for y in range(18) for x in range(32)],True)
         telemetry=writer("telemetry.csv",["part","event_id","published_monotonic_ns","received_utc","cpu0","cpu1","cpu2","cpu3","cpu_avg_30_samples",
-                                          "cpu_peak_30_samples","ram_used_mib","ram_total_mib","temperature_c","record_buffer_bytes","record_buffer_evicted"])
+                                          "cpu_peak_30_samples","ram_used_mib","ram_total_mib","temperature_c","record_buffer_bytes","record_buffer_evicted","ethernet_rx_bps","ethernet_tx_bps","ethernet_total_bps"])
         camera_keys=("auto_exposure","exposure_us","gain","ev","flicker_hz","auto_white_balance","red_gain","blue_gain","brightness","contrast","saturation","sharpness")
         camera_log=writer("camera_controls.csv",["part","event_id","published_monotonic_ns","received_utc","revision","observed_frame_id","observed_sensor_ns","actual_exposure_us","actual_gain","actual_digital_gain","actual_colour_temp_k","actual_red_gain","actual_blue_gain","actual_frame_duration_us"]+["requested_"+k for k in camera_keys])
         stages=writer("stages.csv",["part","event_id","published_monotonic_ns","received_utc","stage","count","fps","fps_sustained","skipped","failures","last_ms","age_s","mbps","bytes"])
@@ -114,7 +114,7 @@ def export_csv(session):
                     s=d.get("system",{});cpu=s.get("cpu_percent",{});b=d.get("record_buffer",{})
                     t=[p.name,rec["event_id"],rec["published_monotonic_ns"],rec["received_utc"]]
                     telemetry.writerow(t+[cpu.get(f"cpu{i}") for i in range(4)]+[s.get(k) for k in
-                        ("cpu_avg_30_samples","cpu_peak_30_samples","ram_used_mib","ram_total_mib","temperature_c")]+[b.get("bytes"),b.get("evicted")])
+                        ("cpu_avg_30_samples","cpu_peak_30_samples","ram_used_mib","ram_total_mib","temperature_c")]+[b.get("bytes"),b.get("evicted")]+[(s.get("ethernet") or {}).get(k) for k in ("rx_bps","tx_bps","total_bps")])
                     camera=d.get("camera")
                     if isinstance(camera,dict):
                         a=camera.get("actual") or {};requested=camera.get("settings") or {};gains=a.get("ColourGains") or [None,None]
