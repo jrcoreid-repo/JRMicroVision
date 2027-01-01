@@ -1,16 +1,23 @@
-# jrcore-edgeAI v0.6.3 — JR-CORE MicroVision
+# jrcore-edgeAI v0.6.4 — JR-CORE MicroVision
 
-## Camera controls (native desktop v0.1.4)
+## Camera controls (native desktop v0.1.5)
 
-Engine v0.6.3 exposes paired GET /camera/settings and POST /camera/settings
+Engine v0.6.4 exposes paired GET /camera/settings and POST /camera/settings
 with a complete allowlisted settings object. The capture process queries
 Picamera2's actual control ranges and owns all control changes; two bounded
 IPC slots carry settings and acknowledgement/sampled metadata. There are
 no shell commands, new packages or extra camera owners. Controls are locked
 during active recording; pending settings block new leases and poweroff.
 FrameDurationLimits, sensor configuration, geometry and AI are unchanged.
-State resets to camera defaults on engine restart. Source settings and sampled
-metadata are logged in session and telemetry; native desktop exports
+Apply changes are temporary. Save as default applies and atomically saves a
+small allowlisted JSON calibration under ~/.config/jrcore-edgeai/camera.json
+for the engine's OS account. The capture process reloads it at engine startup;
+a malformed, incompatible or rejected profile is ignored with a warning.
+Restore defaults resets camera controls and removes the saved profile only.
+No participant data is stored in this file. Optional --camera-profile changes
+the path; mock mode never uses the real default path. Remote requests cannot
+specify paths. Source settings and sampled metadata are logged in session and
+telemetry; native desktop exports
 camera_controls.csv. Mock tests are not real camera validation.
 See desktop/README.md for usage.
 

@@ -11,7 +11,7 @@ import time
 from shared import encode_json
 from record_protocol import RecordHistory,event_header
 from session_control import Pairing,Lease,Poweroff
-from camera_control import read_state,validate
+from camera_control import read_state,parse_command
 
 
 def cpu_ticks():
@@ -128,7 +128,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                 "mesh_preprocess","mesh_presence","mesh_min_px","mesh_margin","mesh_overlap","mesh_workers","main_ring",
                 "expression_fps","expression_min_px","expression_score_mode","motion_fps","motion_threshold","cv_threads","archive_fps","archive_jpeg_backend")},
             models={k:Path(getattr(cfg,k+"_model")).name for k in ("pose","face","mesh","expression")},
-            version="edge-v0.6.3",mock=cfg.mock,lease_active=lease.active(),safe_shutdown=poweroff.enabled,archive_preview=lease.archive_preview,camera_controls=camera_commands is not None,camera=read_state(camera_state))
+            version="edge-v0.6.4",mock=cfg.mock,lease_active=lease.active(),safe_shutdown=poweroff.enabled,archive_preview=lease.archive_preview,camera_controls=camera_commands is not None,camera=read_state(camera_state))
     page=Path(__file__).with_name("viewer.html").read_bytes()
     class Handler(BaseHTTPRequestHandler):
         protocol_version="HTTP/1.1"
@@ -171,11 +171,13 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                         if state is None:return self.respond(503,b"Camera controls not ready","text/plain")
                         if lease.active() or poweroff.pending or state["ack_id"]<camera_pending:
                             return self.respond(409,b"Recording, shutdown or camera adjustment pending","text/plain")
-                        try:settings=validate(state["capabilities"],obj.get("settings"))
+                        try:action,settings=parse_command(state["capabilities"],obj)
                         except ValueError as exc:return self.respond(400,str(exc).encode(),"text/plain")
+                        if action!="apply" and not state.get("profile_supported"):
+                            return self.respond(503,b"Startup profile unavailable","text/plain")
                         if not state["capabilities"]:return self.respond(503,b"No supported camera controls","text/plain")
                         camera_pending=max(camera_pending,state["ack_id"])+1
-                        camera_commands.put(camera_pending,time.monotonic_ns(),encode_json(settings))
+                        camera_commands.put(camera_pending,time.monotonic_ns(),encode_json({"action":action} if action=="restore" else {"action":action,"settings":settings}))
                         reply=encode_json({"request_id":camera_pending})
                     return self.respond(200,reply,"application/json")
                 if self.path=="/control/shutdown":
@@ -368,7 +370,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                     system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
                     system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.6.3",camera=read_state(camera_state),safe_shutdown=poweroff.enabled,recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive and (lease is None or lease.active()),archive_fps=cfg.archive_fps,archive_backend=cfg.archive_jpeg_backend,recording_active=lease.active() if lease else False,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
+                    cache.status=dict(version="edge-v0.6.4",camera=read_state(camera_state),safe_shutdown=poweroff.enabled,recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive and (lease is None or lease.active()),archive_fps=cfg.archive_fps,archive_backend=cfg.archive_jpeg_backend,recording_active=lease.active() if lease else False,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
                         stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
                         analysis=cache.analysis_summary)

@@ -14,11 +14,13 @@ def capture(cfg, stop, main, low, stats, camera_commands=None, camera_state=None
     w, h = cfg.width, cfg.height
     lw, lh = cfg.preview_width, cfg.preview_height
     seq = 0
-    from camera_control import CameraRuntime,capabilities,mock_capabilities,get_flicker_enums
+    from camera_control import CameraRuntime,CameraProfile,DEFAULT_PROFILE,capabilities,mock_capabilities,get_flicker_enums
     runtime=None
     if cfg.mock:
         if camera_commands is not None:
-            runtime=CameraRuntime(camera_commands,camera_state,mock_capabilities(cfg.fps),lambda _:None,True,{False:0,True:1})
+            caps=mock_capabilities(cfg.fps)
+            profile=CameraProfile(cfg.camera_profile,dict(model="mock",width=w,height=h,fps=cfg.fps),caps) if getattr(cfg,"camera_profile",None) else None
+            runtime=CameraRuntime(camera_commands,camera_state,caps,lambda _:None,True,{False:0,True:1},profile)
         # Deliberately synthetic luma pattern, no camera or private data.
         tick = time.monotonic()
         while not stop.is_set():
@@ -53,9 +55,11 @@ def capture(cfg, stop, main, low, stats, camera_commands=None, camera_state=None
                 raise RuntimeError(f"Unsupported {name} geometry/stride: {stream}")
         camera.start()
         try:
-            if camera_commands is not None:
-                enums=get_flicker_enums()
-                runtime=CameraRuntime(camera_commands,camera_state,capabilities(camera.camera_controls,cfg.fps,enums),camera.set_controls,False,enums)
+            enums=get_flicker_enums()
+            caps=capabilities(camera.camera_controls,cfg.fps,enums)
+            profile=CameraProfile(getattr(cfg,"camera_profile",None) or DEFAULT_PROFILE,
+                dict(model=str(camera.camera_properties.get("Model","unknown")),width=w,height=h,fps=cfg.fps),caps)
+            runtime=CameraRuntime(camera_commands,camera_state,caps,camera.set_controls,False,enums,profile)
             while not stop.is_set():
                 start = time.monotonic()
                 if runtime:runtime.poll()

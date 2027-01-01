@@ -53,6 +53,7 @@ def arguments():
     p.add_argument("--expression-min-px",type=int,default=96)
     p.add_argument("--expression-score-mode",choices=["auto","logits","probabilities"],default="auto")
     p.add_argument("--safe-shutdown",action="store_true",help="Enable paired poweroff via installed jrcore-poweroff.service (private Ethernet only)")
+    p.add_argument("--camera-profile",default=None,help="Optional device-local startup calibration path; mock writes only when explicitly set")
     p.add_argument("--recording-enabled",action="store_true",help="Opt-in transient archive history for an authorized laptop recorder")
     p.add_argument("--archive-fps",type=float,default=None,help="Archive 4K rate cap (recording default 10, legacy default camera FPS)")
     p.add_argument("--archive-jpeg-backend",choices=["opencv","yuv"],default="opencv",help="Experimental direct I420 JPEG (requires simplejpeg; verify colors)")
