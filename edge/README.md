@@ -588,7 +588,144 @@ frame rates, model scheduling and all inference code are unchanged.
 The server version string is updated; no additional model or dependency
 is required. Use the same v0.4.3 launch command and refresh the browser.
 
-### Phase 3 — laptop archive
+### Edge v0.5.0 — laptop Session Recorder (experimental)
+
+**Use only for a consented research session.** Start requires explicit
+participant-consent confirmation. No automatic Start, identity recognition,
+student scoring or interpretation of model categories as internal emotions.
+The Pi holds transient data in RAM only; the laptop writes files. Keep the
+recording directory private, apply research retention rules, and do not
+upload it to GitHub. The direct Ethernet link is assumed private: the
+recording endpoints require a random per-run bearer token, but the existing
+live preview/status are still HTTP without authentication or TLS. Do not
+bind this to a public network or forward ports. The control server binds only
+to loopback and rejects cross-origin writes.
+
+#### Deploy on Raspberry Pi
+
+Stop the previous engine and switch branches:
+
+```bash
+cd ~/JRMicroVision-edge
+git fetch origin
+git switch edge-v0.5.0
+git pull --ff-only
+cd edge
+python3 main.py --ai mesh --mesh-overlap --mesh-workers 2 --cv-threads 1 \
+  --detector-preprocess yuv --expression-experiment --expression-fps 3 \
+  --recording-enabled --record-buffer-mib 128
+```
+
+Do not add `--no-archive` in recorder mode. The model files installed in
+v0.4.3 are reused. Copy the **recorder access token** printed by the Pi
+into the laptop prompt (do not post it publicly). This enables the 4K JPEG
+encoder and history even when the laptop is not currently recording.
+To return to the lower-load preview-only setup, use the old command with
+`--no-archive` and omit `--recording-enabled`.
+
+#### Deploy on Windows laptop
+
+If this repository is not already cloned locally:
+
+```powershell
+git clone -b edge-v0.5.0 https://github.com/jrcoreid-repo/JRMicroVision.git JRMicroVision-edge
+cd JRMicroVision-edge\edge
+py -3 recorder_service.py
+```
+
+If already cloned: fetch/switch/pull the same branch first. Python 3.10+
+and Git are needed for development; no GPU or extra Python dependencies
+for acquisition and CSV. Paste the token at the hidden prompt. The service
+opens `http://127.0.0.1:8765/` (not the direct Pi viewer). Optionally choose
+another destination, e.g. `py -3 recorder_service.py --root "D:\MicroVision_Records"`.
+The root defaults to `~/JRMicroVision_Records` on the laptop. Use the
+Start/Stop controls, confirm participant consent and choose the segment
+length (default five minutes). Refreshing/closing the browser does not stop
+the local background recorder. Keep the laptop service running through
+postprocessing; Ctrl+C requests a graceful stop and waits for finalization.
+Recording does not need to begin until the actual experimental session.
+
+For automatic rendered MP4, install Pillow (`py -3 -m pip install Pillow`)
+and make an FFmpeg build with libx264 available on PATH (`ffmpeg -version`).
+Restart the laptop service; the optional Auto-render checkbox is enabled
+when Pillow and FFmpeg are detected. Clean MKV and automatic CSV work
+without either dependency. To render a previous completed session:
+
+```powershell
+py -3 export_session.py "D:\MicroVision_Records\SESSION_FOLDER" --render
+```
+
+#### Data and bounded transport
+
+The Pi's network worker retains an optional history, capped by an
+accounted 128 MiB payload/overhead budget and 4096 events (not the total
+process RSS). The 4K JPEGs and AI/motion/expression/status packets are
+published independently; slow clients never wait inside the writer.
+The laptop fetches from a cursor over HTTP with a single writer, starts
+after the current cursor, and excludes known pre-start frame IDs and
+cached pre-start model samples. No five-minute RAM accumulation.
+This is **not guaranteed lossless**: the existing producer slots use
+latest-only semantics and can drop IDs before history publication; the
+bounded history can also overwrite old events. History event gaps and
+source sequence gaps are separate. Analysis/motion source ID gaps may be
+intentional sampling. Camera losses before frame IDs are assigned are
+not observable. If a connection fails, retry from the last saved cursor
+for up to 15 seconds; a changed run/token stops the session, not a silent
+cross-engine join. Stop finalizes accepted frames; unconsumed events at
+the stop boundary are not claimed saved. Disk reserve defaults to 2 GiB
+(configurable using `--min-free-gib`); low reserve finalizes a normal
+stop with a recorded reason; automatic exports are deferred until space is freed. Write/runtime errors leave an incomplete
+manifest and a `.partial` part for manual recovery.
+
+```text
+JRMicroVision_Records/SESSION/
+  session.json                  # source config, run ID, part index, counters
+  part_0001/
+    clean_4k.mkv               # original MJPEG, variable camera PTS in ms
+    frames.csv                  # frame ID, sensor ns, PTS, JPEG offset/size
+    events.jsonl                # analysis, motion, expression, telemetry, gaps
+    rendered_1080p.mp4          # optional after Stop
+  part_0002/ ...
+  data/                         # generated automatically after Stop
+    frames.csv, observations.csv, poses.csv, faces.csv
+    facial_landmarks.csv.gz, facial_motion.csv, expression_scores.csv
+    motion_heatmap.csv.gz, telemetry.csv, stages.csv
+    pipeline_latency.csv, history_gaps.csv
+```
+
+Each part rolls over on the **Pi event publication clock** (not camera
+restart) at the configured interval; frames and metadata near boundaries
+can be in neighboring parts. Source nanoseconds and frame IDs remain
+authoritative, and laptop receipt UTC is a separate clock, not precise
+acquisition time. MKV uses one MJPEG keyframe cluster per source JPEG,
+millisecond PTS and final duration; no additional video encoding or cue
+index during recording. For conventional indexed playback optionally remux
+with FFmpeg. Each part is renamed from `.partial` only after flushing and
+closing; a partially written file is not declared complete. The CSV
+export streams over completed parts and deduplicates expression samples
+by original source frame. Missing measurements remain blank. Dense
+mesh uses one compressed wide row per accepted face/frame, 468 XYZ
+triples (not millions of rows of repeated point metadata). Pose indices
+are per frame, not identities; face tracks are temporary and can swap
+or disappear. All normalized geometry includes its source frame ID.
+The visual expression category scores are experimental and uncalibrated.
+The recorder does not retain the rolling activity-history array, only
+current measurements. Motion heatmaps and actual model-category samples
+remain in the dataset; they are not composited into the v0.5.0 rendered
+MP4, which shows exact-frame pose, face and mesh geometry at up to 1080p.
+Missing/mismatched AI results render clean frames. No GPU needed, but
+MP4 rendering may take substantial time and disk space.
+
+Testing: 47 Python tests passed (4 real OpenCV tests skipped), existing
+Node viewer tests passed, synthetic 320x180 HTTP end-to-end test captured
+108 frames across two 5-second parts with zero history/video ID gaps;
+ffprobe verified clean MJPEG MKV and rendered H.264 MP4 and decoding.
+Physical Pi + Hailo + 4K + expression + recorder throughput, Windows UI
+and multi-hour recording remain **unvalidated**. Test a short consented
+session first, compare capture/jpeg4k/AI FPS, gaps and disk health to
+v0.4.4 before longer sessions.
+
+### Phase 3 — laptop archive (legacy client)
 
 Copy only `edge/record_client.py` to a Windows laptop with Python 3 or clone the repository there. No pip dependencies for this client.
 

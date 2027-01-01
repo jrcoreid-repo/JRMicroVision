@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 recordings/
 *.hef
+JRMicroVision_Records/
+*.mkv
+*.mp4
+*.partial/
