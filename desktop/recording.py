@@ -1,10 +1,10 @@
-"""Bounded native recorder: clean source + metadata, optional offline outputs."""
+"""Bounded native recorder: acquisition and dataset export only."""
 from dataclasses import dataclass
 from pathlib import Path
 import threading
 import time
 from record_session import EdgeClient,record,atomic_json
-from export_session import export_csv,export_face_samples,render_session,read_manifest,find_ffmpeg
+from export_session import export_csv,export_face_samples,read_manifest,find_ffmpeg
 
 FINALIZING={"stopping","saving","exporting","sampling","rendering"}
 ACTIVE={"starting","recording","reconnecting"}|FINALIZING
@@ -13,7 +13,7 @@ ACTIVE={"starting","recording","reconnecting"}|FINALIZING
 class Options:
     root: Path
     segment_seconds: int=300
-    render: bool=False
+    render: bool=False  # Legacy option, ignored: rendering is always offline.
     face_interval: int=0
 
 class Recorder:
@@ -50,7 +50,7 @@ class Recorder:
         o=self.options
         # No duplicate 720p files. Live preview continues independently.
         outputs=dict(archive_preview=False,require_preview=False,drain_on_stop=True,display_capture=False,
-                     render=o.render,render_mode="full" if o.render else "off",
+                     render=False,render_mode="off",render_deferred=True,
                      face_sample_seconds=o.face_interval,face_sample_consent=bool(o.face_interval))
         try:
             folder=record(self.client,o.root,o.segment_seconds,self.stop,self.update,outputs=outputs)
@@ -68,17 +68,11 @@ class Recorder:
                 manifest["face_samples"]=result
                 atomic_json(folder/"session.json",manifest)
                 self.update({"face_samples":result["samples"],"face_sample_note":result.get("empty_reason","")})
-            if o.render:
-                self.update({"state":"rendering","detail":"Preparing annotated video"})
-                manifest["rendered_full"]=render_session(folder,"full",progress=self.report)
-                atomic_json(folder/"session.json",manifest)
-                self.update({"render_saved":bool(manifest["rendered_full"])})
             tail=manifest.get("stop_tail")
             warnings=[]
             if tail not in (None,"drained"):warnings.append("recording tail: "+str(tail))
             if manifest.get("history_missing",0):warnings.append(f"{manifest['history_missing']} missing history events")
             if not manifest.get("counts",{}).get("video",0):warnings.append("no archived source frames")
-            if o.render and not manifest.get("rendered_full"):warnings.append("no annotated MP4 produced")
             warning="Session saved with warnings: "+"; ".join(warnings) if warnings else ""
             self.update({"state":"complete","message":warning or "Session saved"})
         except Exception as exc:self.update({"state":"error","message":str(exc)[:300]})
