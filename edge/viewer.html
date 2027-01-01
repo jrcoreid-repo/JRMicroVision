@@ -16,7 +16,7 @@ button[aria-pressed=true]{color:var(--text);background:#e7f5f1;border-color:#c4e
 button[aria-pressed=true]::before{background:var(--accent)}
 .layer::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:#a6b2bd;margin-right:8px;vertical-align:2px}
 .app{max-width:1500px;padding:0 24px 22px;margin:0 auto}
-.topbar{height:66px;display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid var(--line)}
+.topbar{height:58px;display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid var(--line)}
 .brand{display:flex;align-items:center;gap:11px}
 .brand-mark{position:relative;width:26px;height:26px;border:2px solid var(--accent);border-radius:6px;display:grid;place-items:center}
 .brand-mark::after{content:"";width:9px;height:9px;background:var(--accent);border-radius:50%}
@@ -27,12 +27,12 @@ button[aria-pressed=true]::before{background:var(--accent)}
 .status-pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
 .status-pill[data-state=live]{color:var(--accent)}
 .status-pill[data-state=mock]{color:#3667a8}
-.workbench{padding-top:10px}
+.workbench{padding-top:5px}
 .toolbar{min-height:49px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .layers{display:flex;gap:3px;align-items:center;flex-wrap:wrap}
 .tool-end{display:flex;align-items:center;gap:12px}
 .tool-end button{border-color:var(--line);color:var(--text)}
-.viewer{width:min(100%,calc((100dvh - 270px) * 16 / 9));max-width:100%;margin:auto}
+.viewer{width:min(100%,calc((100dvh - 300px) * 16 / 9));max-width:100%;margin:auto}
 .screen{position:relative;background:#030608;border:1px solid var(--line);border-radius:8px;overflow:hidden;aspect-ratio:16/9}
 .screen canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
 #overlay{pointer-events:none}
@@ -51,34 +51,35 @@ button[aria-pressed=true]::before{background:var(--accent)}
 .faces-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:10px}
 .faces-head h2{font-weight:650;font-size:15px;letter-spacing:-.02em;margin:0}
 #faceCount{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
-.face-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:10px}
-.face-card{background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:12px;min-width:0}
-.card-head{display:flex;gap:10px;align-items:center}
-.face-thumb{width:52px;height:52px;display:block;border-radius:6px;background:#e8edf1;flex:none}
-.face-name{font-size:13px;font-weight:680;letter-spacing:.01em}
-.face-quality{font-size:11px;color:var(--muted);margin-top:2px}
-.motion-heading{display:flex;align-items:baseline;justify-content:space-between;gap:6px;margin:11px 0 1px}
+.face-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,356px),1fr));gap:14px}
+.face-card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0}
+.card-head{display:grid;grid-template-columns:minmax(0,44%) minmax(0,1fr);gap:14px;align-items:start}
+.face-thumb{width:100%;height:auto;aspect-ratio:1;display:block;border-radius:8px;background:#e8edf1}
+.card-info{min-width:0;display:flex;flex-direction:column;justify-content:center;align-self:stretch}
+.face-name{font-size:17px;font-weight:680;letter-spacing:.01em}
+.face-quality{font-size:12px;color:var(--muted);margin-top:2px}
+.motion-heading{display:flex;flex-direction:column;align-items:flex-start;gap:1px;margin:12px 0 0}
 .motion-heading span{font-size:11px;color:var(--muted)}
-.motion-heading strong{font-size:15px;font-variant-numeric:tabular-nums;color:#168b77;font-weight:650}
-.face-chart{width:100%;height:40px;display:block}
-.chart-caption{display:flex;justify-content:space-between;font-size:9px;color:var(--muted);margin-top:2px}
-.face-ratios{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
-.face-ratios span{display:block;font-size:10px;color:var(--muted)}
-.face-ratios strong{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.motion-heading strong{font-size:21px;font-variant-numeric:tabular-nums;color:#168b77;font-weight:650}
+.face-chart{width:100%;height:60px;display:block;margin-top:12px}
+.chart-caption{display:flex;justify-content:space-between;font-size:10px;color:var(--muted);margin-top:2px}
+.face-ratios{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.face-ratios span{display:block;font-size:11px;color:var(--muted)}
+.face-ratios strong{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums}
 .faces-empty{font-size:12px;color:var(--muted);margin:0;padding:12px 0}
 .faces-empty[hidden]{display:none}
 .faces-foot{font-size:10px;color:var(--muted);margin:8px 0 0}
-.strip{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin:14px 0 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:12px 0}
-.metric{min-width:0;padding:0 16px;border-left:1px solid var(--line)}
+.strip{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin:0;border-bottom:1px solid var(--line);padding:7px 0}
+.metric{min-width:0;padding:0 12px;border-left:1px solid var(--line)}
 .metric:first-child{border-left:0;padding-left:0}
-.metric-label{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);display:block}
-.metric strong{font-size:17px;font-weight:600;letter-spacing:-.025em;font-variant-numeric:tabular-nums;display:block;margin-top:1px;overflow-wrap:anywhere}
+.metric-label{font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);display:block}
+.metric strong{font-size:14px;font-weight:600;letter-spacing:-.025em;font-variant-numeric:tabular-nums;display:block;margin-top:1px;overflow-wrap:anywhere}
 .metric:first-child strong,.metric:nth-child(2) strong{color:var(--accent)}
-.metric small{font-size:10px;color:var(--muted);display:block;margin-top:1px}
-details{margin-top:10px}
-summary{cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;padding:11px 0;color:var(--muted);font-size:12px}
+.metric small{font-size:9px;color:var(--muted);display:block;margin-top:1px}
+details{margin-top:0}
+summary{cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:flex-end;gap:7px;padding:4px 0;color:var(--muted);font-size:11px}
 summary::-webkit-details-marker{display:none}
-summary::after{content:"+";font-size:18px;line-height:1}
+summary::after{content:"+";font-size:15px;line-height:1}
 details[open] summary::after{content:"−"}
 .detail-body{padding:12px 0 6px;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
 .detail-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
@@ -99,8 +100,8 @@ td{color:var(--text)}
 @media(max-width:760px){
  .app{padding:0 12px 16px}.topbar{height:56px}.brand h1{font-size:15px}.connection{gap:7px}.connection #version{display:none}
  .toolbar{gap:5px;padding:5px 0}.layer{padding:6px 8px}.tool-end{gap:5px}.tool-end button{padding:6px 8px}
- .viewer{width:100%}.strip{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 0}.metric{padding:0 9px}.metric:nth-child(4){border-left:0;padding-left:0}
- .metric strong{font-size:15px}.camera-tag,.frame-tag{font-size:9px;padding:4px 6px}.camera-tag{top:6px;left:6px}.frame-tag{right:6px;bottom:6px}
+ .viewer{width:100%}.strip{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px 0}.metric{padding:0 9px}.metric:nth-child(4){border-left:0;padding-left:0}
+ .metric strong{font-size:13px}.camera-tag,.frame-tag{font-size:9px;padding:4px 6px}.camera-tag{top:6px;left:6px}.frame-tag{right:6px;bottom:6px}
  .legend{bottom:32px;left:6px}
 }
 @media(max-height:460px) and (orientation:landscape){.viewer{width:min(100%,calc((100dvh - 110px) * 16 / 9))}}
@@ -113,6 +114,25 @@ td{color:var(--text)}
   <div class="connection"><span id="version">Edge</span><span id="state" class="status-pill" data-state="wait" role="status">CONNECTING</span></div>
 </header>
 <main>
+<div class="strip" aria-label="System metrics">
+  <div class="metric"><span class="metric-label">Capture</span><strong id="capture">—</strong><small id="resolution">Source</small></div>
+  <div class="metric"><span class="metric-label">AI</span><strong id="ai">—</strong><small id="aiWindow">Sustained</small></div>
+  <div class="metric"><span class="metric-label">Latency P95</span><strong id="latency">—</strong><small>AI pipeline</small></div>
+  <div class="metric"><span class="metric-label">CPU</span><strong id="cpu">—</strong><small>30-sample avg</small></div>
+  <div class="metric"><span class="metric-label">Memory</span><strong id="ram">—</strong><small id="ramTotal">System</small></div>
+  <div class="metric"><span class="metric-label">Temperature</span><strong id="temp">—</strong><small>CPU</small></div>
+</div>
+<details id="diagnostics">
+  <summary>Diagnostics</summary>
+  <div class="detail-body">
+    <div class="detail-head"><span id="config">—</span><a href="/status" target="_blank" rel="noopener">Telemetry JSON ↗</a></div>
+    <div id="cores"></div>
+    <div class="table-wrap"><table><thead><tr><th>Stage</th><th>FPS / Hz</th><th>Sustained</th><th>Skipped</th><th>Last ms</th><th>Age s</th></tr></thead><tbody id="stages"></tbody></table></div>
+    <div id="meshInfo"></div>
+    <div class="table-wrap" id="timingTable" hidden><table><thead><tr><th>AI stage</th><th>Last ms</th><th>Mean ms</th><th>P95 ms</th><th>Samples</th></tr></thead><tbody id="timings"></tbody></table></div>
+    <p class="note">Motion is sampled image-space luma change, not emotion or engagement. Counts are current observations, not unique people.</p>
+  </div>
+</details>
 <section class="workbench" id="workbench" aria-label="Live camera">
   <div class="toolbar">
     <div class="layers" aria-label="Overlay layers">
@@ -140,25 +160,6 @@ td{color:var(--text)}
   <p class="faces-empty" id="facesEmpty">Waiting for detected faces.</p>
   <p class="faces-foot" id="activityNote" hidden>Motion: % eye-corner distance/s. Opening: gap ÷ width. Temporary session IDs, not emotion or engagement scores.</p>
 </section>
-<div class="strip" aria-label="System metrics">
-  <div class="metric"><span class="metric-label">Capture</span><strong id="capture">—</strong><small id="resolution">Source</small></div>
-  <div class="metric"><span class="metric-label">AI</span><strong id="ai">—</strong><small id="aiWindow">Sustained</small></div>
-  <div class="metric"><span class="metric-label">Latency P95</span><strong id="latency">—</strong><small>AI pipeline</small></div>
-  <div class="metric"><span class="metric-label">CPU</span><strong id="cpu">—</strong><small>30-sample avg</small></div>
-  <div class="metric"><span class="metric-label">Memory</span><strong id="ram">—</strong><small id="ramTotal">System</small></div>
-  <div class="metric"><span class="metric-label">Temperature</span><strong id="temp">—</strong><small>CPU</small></div>
-</div>
-<details id="diagnostics">
-  <summary>Diagnostics</summary>
-  <div class="detail-body">
-    <div class="detail-head"><span id="config">—</span><a href="/status" target="_blank" rel="noopener">Telemetry JSON ↗</a></div>
-    <div id="cores"></div>
-    <div class="table-wrap"><table><thead><tr><th>Stage</th><th>FPS / Hz</th><th>Sustained</th><th>Skipped</th><th>Last ms</th><th>Age s</th></tr></thead><tbody id="stages"></tbody></table></div>
-    <div id="meshInfo"></div>
-    <div class="table-wrap" id="timingTable" hidden><table><thead><tr><th>AI stage</th><th>Last ms</th><th>Mean ms</th><th>P95 ms</th><th>Samples</th></tr></thead><tbody id="timings"></tbody></table></div>
-    <p class="note">Motion is sampled image-space luma change, not emotion or engagement. Counts are current observations, not unique people.</p>
-  </div>
-</details>
 </main>
 </div>
 <script>
@@ -297,20 +298,20 @@ function trackLabel(id){return "F"+String(id).padStart(2,"0")}
 function packCard(id){
  const root=document.createElement("article");root.className="face-card";root.dataset.track=String(id);
  const head=document.createElement("div");head.className="card-head";
- const thumb=document.createElement("canvas");thumb.width=thumb.height=80;thumb.className="face-thumb";thumb.setAttribute("aria-label","Current face crop");
- const text=document.createElement("div"),name=document.createElement("div"),quality=document.createElement("div");
+ const thumb=document.createElement("canvas");thumb.width=thumb.height=192;thumb.className="face-thumb";thumb.setAttribute("aria-label","Current face crop");
+ const text=document.createElement("div"),name=document.createElement("div"),quality=document.createElement("div");text.className="card-info";
  name.className="face-name";name.textContent=trackLabel(id);quality.className="face-quality";
  text.append(name,quality);head.append(thumb,text);
  const line=document.createElement("div");line.className="motion-heading";
  const label=document.createElement("span");label.textContent="Facial motion";
  const val=document.createElement("strong");val.textContent="—";line.append(label,val);
- const chart=document.createElement("canvas");chart.width=260;chart.height=48;chart.className="face-chart";
+ const chart=document.createElement("canvas");chart.width=360;chart.height=70;chart.className="face-chart";
  chart.setAttribute("aria-label","Recent facial motion, percent eye distance per second");
  const cap=document.createElement("div");cap.className="chart-caption";const t=document.createElement("span"),scale=document.createElement("span");t.textContent="Last 10 s";cap.append(t,scale);
  const ratios=document.createElement("div");ratios.className="face-ratios";
  const makeRatio=label=>{const box=document.createElement("div"),l=document.createElement("span"),v=document.createElement("strong");l.textContent=label;v.textContent="—";box.append(l,v);ratios.append(box);return v};
  const eye=makeRatio("Eye opening"),mouth=makeRatio("Mouth opening");
- root.append(head,line,chart,cap,ratios);
+ text.append(line,ratios);root.append(head,chart,cap);
  return {root,visible:!cardObserver,thumb,thumbCtx:thumb.getContext("2d",{alpha:false}),chart,chartCtx:chart.getContext("2d"),quality,val,scale,eye,mouth};
 }
 function clearFaceCards(message="No faces detected."){
@@ -318,15 +319,15 @@ function clearFaceCards(message="No faces detected."){
  setText("faceCount","0 detected");setText("facesEmpty",message);$("facesEmpty").hidden=false;$("activityNote").hidden=true;
 }
 function cropFace(card,box){
- const c=card.thumbCtx,w=videoCanvas.width,h=videoCanvas.height;
- c.fillStyle="#e8edf1";c.fillRect(0,0,80,80);
+ const c=card.thumbCtx,w=videoCanvas.width,h=videoCanvas.height,tw=card.thumb.width,th=card.thumb.height;
+ c.fillStyle="#e8edf1";c.fillRect(0,0,tw,th);
  if(!box||box.length!==4||!box.every(Number.isFinite))return;
  const [a,b,d,e]=box,px=(a+d)*w/2,py=(b+e)*h/2;
  const side=Math.max((d-a)*w,(e-b)*h)*1.15;
  const x=Math.max(0,px-side/2),y=Math.max(0,py-side/2),right=Math.min(w,px+side/2),bottom=Math.min(h,py+side/2);
  if(right<=x||bottom<=y)return;
- const sc=Math.min(80/(right-x),80/(bottom-y)),dw=(right-x)*sc,dh=(bottom-y)*sc;
- c.drawImage(videoCanvas,x,y,right-x,bottom-y,(80-dw)/2,(80-dh)/2,dw,dh);
+ const sc=Math.min(tw/(right-x),th/(bottom-y)),dw=(right-x)*sc,dh=(bottom-y)*sc;
+ c.drawImage(videoCanvas,x,y,right-x,bottom-y,(tw-dw)/2,(th-dh)/2,dw,dh);
 }
 function graph(card,history,max){
  const c=card.chartCtx,w=card.chart.width,h=card.chart.height;
