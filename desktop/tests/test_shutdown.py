@@ -22,7 +22,10 @@ class ShutdownTests(unittest.TestCase):
     def test_confirm_cancel_does_not_send(self):
         with patch.object(QtWidgets.QMessageBox,"question",return_value=QtWidgets.QMessageBox.No) as confirm,patch("app.ShutdownAttempt") as attempt:
             self.w.request_shutdown();attempt.assert_not_called()
+            self.assertEqual(confirm.call_args.args[1],"jrcore-edgeAI Shutdown")
             message=confirm.call_args.args[2]
+            self.assertIn("power off the jrcore-edgeai device",message.lower())
+            self.assertIn("MicroVision stays open on this laptop.",message)
             self.assertIn("does not shut down jrcore-edgeAI.",message)
             self.assertNotRegex(message,r"(?i)\b(?:pi|raspberry pi|edge)\b(?!AI)")
             self.assertFalse(self.w.shutdown_waiting)
