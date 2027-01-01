@@ -2,7 +2,11 @@
    No DOM layout, real browser decode, hardware or performance claims. */
 const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const assert=require("node:assert/strict");
-const script=fs.readFileSync(path.join(__dirname,"../viewer.html"),"utf8").split("<script>")[1].split("</script>")[0].replace(/video\(\);telemetry\(\);heatLoop\(\);\s*$/,"");
+const html=fs.readFileSync(path.join(__dirname,"../viewer.html"),"utf8");
+assert(html.indexOf('aria-label="System metrics"')<html.indexOf('aria-label="Live camera"'));
+assert(html.indexOf('id="diagnostics"')<html.indexOf('aria-label="Live camera"'));
+assert(html.indexOf('aria-label="Live camera"')<html.indexOf('aria-label="Per-face observations"'));
+const script=html.split("<script>")[1].split("</script>")[0].replace(/video\(\);telemetry\(\);heatLoop\(\);\s*$/,"");
 class Context{
  constructor(){this.ops=[]}
  createImageData(w,h){return {data:new Uint8ClampedArray(w*h*4),width:w,height:h}}
@@ -65,6 +69,10 @@ assert.equal(el("faceCards").children.length,1);assert.equal(el("faceCount").tex
 const card=run("faceCards.get(1)");
 assert.equal(card.val.textContent,"12.0%/s");assert.equal(card.eye.textContent,"22.0%");
 assert.equal(card.thumbCtx.ops.filter(x=>x[0]==="drawImage").length,1);
+assert.equal(card.thumb.width,192);assert.equal(card.thumb.height,192);
+const crop=card.thumbCtx.ops.find(x=>x[0]==="drawImage");
+assert(crop[6]>=0&&crop[7]>=0&&crop[6]+crop[8]<=192.0001&&crop[7]+crop[9]<=192.0001);
+assert(Math.abs(crop[4]/crop[5]-crop[8]/crop[9])<1e-6,"crop must preserve aspect ratio");
 assert(card.chartCtx.ops.filter(x=>x[0]==="moveTo").length>=4,"missing value breaks chart path");
 run("renderCards(lastHeader,true)");assert.equal(run("faceCards.get(1)"),card,"reuse existing keyed card");
 run("lastHeader.analysis.faces.push({track_id:2,box:[.6,.2,.7,.4],mesh_status:'small',activity:{history:[]}});renderCards(lastHeader,true)");
