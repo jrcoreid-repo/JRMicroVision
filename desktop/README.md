@@ -36,6 +36,10 @@ installed. It remains compatible with existing jrcore-edgeAI v0.6.x devices.
   It draws only real bounded envelope/level snapshots from a future transport.
   Without audio the status is "No audio stream", with an empty meter and no
   animation, FFT, microphone capture, extra dependency or network request.
+  The dark mixer-style monitor matches the video surface; Audio settings
+  exposes a disabled gain-control design until the device reports an
+  actual supported gain and provides an acknowledged control API. No
+  fake applied gain, raw PCM alteration or automatic gain control.
 - Audio ingestion is not yet enabled on the device. The Windows offline
   renderer accepts optional `part_XXXX/audio.wav` (PCM WAV) alongside
   `part_XXXX/audio.json` containing
