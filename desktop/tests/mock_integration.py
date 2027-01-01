@@ -20,8 +20,10 @@ def wait(app,predicate,timeout=12):
 
 def main():
     root=Path(__file__).resolve().parents[2]
+    profile_dir=tempfile.TemporaryDirectory()
+    profile=Path(profile_dir.name)/"camera.json"
     proc=subprocess.Popen([sys.executable,str(root/"edge/main.py"),"--mock","--host","127.0.0.1","--port","18947",
-        "--width","1280","--height","720","--preview-width","1280","--preview-height","720","--recording-enabled","--record-buffer-mib","16","--duration","45"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
+        "--width","1280","--height","720","--preview-width","1280","--preview-height","720","--recording-enabled","--record-buffer-mib","16","--camera-profile",str(profile),"--duration","45"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
     app=QtWidgets.QApplication([])
     win=None
     try:
@@ -55,8 +57,15 @@ def main():
             except HTTPError as e:assert e.code==400
             try:EdgeClient(win.client.url,"").get("/camera/settings");raise AssertionError("unauthenticated control access")
             except HTTPError as e:assert e.code==401
+            assert dialog.save.isEnabled()
+            dialog.submit("save");wait(app,lambda:dialog.job is None)
+            assert dialog.state["revision"]==2 and dialog.state["profile_matches"]
+            assert json.loads(profile.read_text())["settings"]["brightness"]==.3
             dialog.reset_values();dialog.submit();wait(app,lambda:dialog.job is None)
-            assert dialog.state["revision"]==2 and dialog.state["settings"]["auto_exposure"]
+            assert dialog.state["revision"]==3 and dialog.state["settings"]["auto_exposure"]
+            assert not dialog.state["profile_matches"] and profile.exists()
+            dialog.submit("restore");wait(app,lambda:dialog.job is None)
+            assert dialog.state["revision"]==4 and not dialog.state["profile_saved"] and not profile.exists()
             dialog.close();app.processEvents()
             win.layers["heat"].setChecked(True)
             wait(app,lambda:win.frame is not None and win.frame.heat_applied)
@@ -77,7 +86,7 @@ def main():
             assert not (path/"data/preview_frames.csv").exists()
             assert (path/"data/telemetry.csv").exists()
             assert len((path/"data/camera_controls.csv").read_text().splitlines())>1
-            assert m["source"]["camera"]["revision"]==2
+            assert m["source"]["camera"]["revision"]==4
             print("MOCK PASS",m["counts"],activity,flush=True)
             win.close();app.processEvents()
     finally:
@@ -88,4 +97,5 @@ def main():
         proc.terminate()
         try:proc.wait(10)
         except subprocess.TimeoutExpired:proc.kill();proc.wait()
+        profile_dir.cleanup()
 if __name__=="__main__":main()
