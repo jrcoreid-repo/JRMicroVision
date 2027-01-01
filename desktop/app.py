@@ -301,7 +301,7 @@ class Window(W.QMainWindow):
         busy=bool(self.recorder and self.recorder.thread.is_alive())
         text=("Finish and save the active recording, then shut down jrcore-edgeAI?" if busy else
               "Safely power off jrcore-edgeAI? The camera and live stream will stop.")
-        answer=W.QMessageBox.question(self,"Safe Shutdown",text+"\n\nDisconnecting or closing MicroVision alone does not power off jrcore-edgeAI.",
+        answer=W.QMessageBox.question(self,"Safe Shutdown",text+"\n\nDisconnecting or closing MicroVision does not shut down jrcore-edgeAI.",
             W.QMessageBox.Yes|W.QMessageBox.No,W.QMessageBox.No)
         if answer!=W.QMessageBox.Yes:return
         self.shutdown_waiting=True
