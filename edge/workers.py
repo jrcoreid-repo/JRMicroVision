@@ -10,21 +10,29 @@ def configure_opencv(threads=1):
     return cv2
 
 
-def capture(cfg, stop, main, low, stats):
+def capture(cfg, stop, main, low, stats, camera_commands=None, camera_state=None):
     w, h = cfg.width, cfg.height
     lw, lh = cfg.preview_width, cfg.preview_height
     seq = 0
+    from camera_control import CameraRuntime,capabilities,mock_capabilities,get_flicker_enums
+    runtime=None
     if cfg.mock:
+        if camera_commands is not None:
+            runtime=CameraRuntime(camera_commands,camera_state,mock_capabilities(cfg.fps),lambda _:None,True,{False:0,True:1})
         # Deliberately synthetic luma pattern, no camera or private data.
         tick = time.monotonic()
         while not stop.is_set():
             start = time.monotonic()
+            if runtime:runtime.poll()
             seq += 1
             ts = time.monotonic_ns()
             for slot, ww, hh in [(main, w, h), (low, lw, lh)]:
                 image = np.full((hh*3//2, ww), 128, dtype=np.uint8)
-                image[:hh] = (np.arange(ww, dtype=np.uint32)[None,:] + seq*8) % 220 + 16
+                ramp=((np.arange(ww, dtype=np.uint32)[None,:] + seq*8) % 220 + 16).astype(np.int16)
+                if runtime:ramp=np.clip(ramp+round(100*runtime.settings.get("brightness",0)),16,235)
+                image[:hh] = ramp
                 slot.put(seq, ts, image)
+            if runtime:runtime.publish({"ExposureTime":runtime.settings.get("exposure_us"),"AnalogueGain":runtime.settings.get("gain"),"FrameDuration":round(1e6/cfg.fps)},seq,ts)
             stats.update(elapsed=time.monotonic()-start)
             tick += 1/cfg.fps
             stop.wait(max(0, tick-time.monotonic()))
@@ -45,11 +53,16 @@ def capture(cfg, stop, main, low, stats):
                 raise RuntimeError(f"Unsupported {name} geometry/stride: {stream}")
         camera.start()
         try:
+            if camera_commands is not None:
+                enums=get_flicker_enums()
+                runtime=CameraRuntime(camera_commands,camera_state,capabilities(camera.camera_controls,cfg.fps,enums),camera.set_controls,False,enums)
             while not stop.is_set():
                 start = time.monotonic()
+                if runtime:runtime.poll()
                 request = camera.capture_request()
                 try:
-                    ts = int(request.get_metadata().get("SensorTimestamp", time.monotonic_ns()))
+                    metadata=request.get_metadata()
+                    ts = int(metadata.get("SensorTimestamp", time.monotonic_ns()))
                     seq += 1
                     # One request, both streams share the same frame ID.
                     for name, slot, ww, hh in [("main",main,w,h),("lores",low,lw,lh)]:
@@ -59,6 +72,7 @@ def capture(cfg, stop, main, low, stats):
                         slot.put(seq, ts, np.ascontiguousarray(arr))
                 finally:
                     request.release()
+                if runtime:runtime.publish(metadata,seq,ts)
                 stats.update(elapsed=time.monotonic()-start)
         finally:
             camera.stop()
