@@ -67,7 +67,7 @@ def read_packet(payload):
     hdr=json.loads(payload[4:4+n])
     for k in ("event_id","source_seq","published_monotonic_ns"):
         if type(hdr[k]) is not int or hdr[k]<1: raise ValueError("invalid "+k)
-    if hdr["kind"] not in ("video","analysis","motion","expression","telemetry"):
+    if hdr["kind"] not in ("video","preview","analysis","motion","expression","telemetry"):
         raise ValueError("unknown recording event")
     if hdr["kind"]!="telemetry" and (type(hdr["sensor_ns"]) is not int or hdr["sensor_ns"]<0):
         raise ValueError("invalid sensor timestamp")
