@@ -16,6 +16,7 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 from record_session import MJPEGMatroska,FRAME_FIELDS
+from head_pose_format import record as head_record, angles as head_angles, axes as head_axes, ANGLE_KEYS, AXIS_COLORS
 
 LABELS=("Angry","Disgust","Fearful","Happy","Neutral","Sad","Surprised")
 COLORS=("#d94b54","#729447","#8b6bc4","#d5a128","#8995a4","#4388c9","#199b9b")
@@ -67,6 +68,7 @@ def export_csv(session,progress=None):
         face=writer("faces.csv",BASE+["face_index","track_id","score","mesh_status","source_face_min_px"]+BOX+columns(5))
         mesh=writer("facial_landmarks.csv.gz",BASE+["face_index","track_id"]+columns(468,"z"),True)
         activity=writer("facial_motion.csv",BASE+["face_index","track_id"]+list(ACTIVITY))
+        headpose=writer("head_pose.csv",BASE+["face_index","track_id","status","mode","hfov_deg","reprojection_px","relative_error"]+list(ANGLE_KEYS))
         expr=writer("expression_scores.csv",BASE+["track_id","score_mode"]+list(LABELS))
         motion=writer("motion_heatmap.csv.gz",BASE+["changed_fraction","interval_ms"]+[f"cell_{y}_{x}" for y in range(18) for x in range(32)],True)
         telemetry=writer("telemetry.csv",["part","event_id","published_monotonic_ns","received_utc","cpu0","cpu1","cpu2","cpu3","cpu_avg_30_samples",
@@ -104,6 +106,9 @@ def export_csv(session,progress=None):
                             mesh.writerow(base+[i,fid]+points(obj["mesh"],468))
                         a=obj.get("activity",{})
                         activity.writerow(base+[i,fid]+[a.get(k) for k in ACTIVITY])
+                        hp=head_record(obj,rec["source_seq"],rec["sensor_ns"])
+                        if hp:
+                            headpose.writerow(base+[i,fid]+[hp.get(k) for k in ("status","mode","hfov_deg","reprojection_px","relative_error")]+list(head_angles(hp) or (None,None,None)))
                     for k,v in d.get("timings_ms",{}).items():
                         roll=d.get("rolling_ms",{}).get(k,{})
                         latency.writerow(base+[k,v,roll.get("mean"),roll.get("p95"),roll.get("samples")])
@@ -171,6 +176,9 @@ def draw_overlay(image,data):
         for pt in f.get("mesh",[]) if dense else f.get("points",[]):
             if valid(pt,not dense):
                 x,y=xy(pt);draw.point((x,y),fill="#d7f5ee" if dense else amber)
+        a=head_axes(head_record(f,data.get("frame_id"),data.get("sensor_ns")))
+        if a:
+            for color,end in zip(AXIS_COLORS,a[1:]):draw.line([xy(a[0]),xy(end)],fill=color,width=line)
 
 def find_ffmpeg():
     path=shutil.which("ffmpeg")
