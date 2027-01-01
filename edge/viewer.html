@@ -397,7 +397,7 @@ function updateExpression(card,face,header){
  card.expBars.hidden=!entry;
  if(!entry){
   card.expTop.textContent="—";
-  card.expState.textContent=expr?.state==="error"?"Model unavailable · check Pi terminal":face.mesh_status!=="ok"?"Waiting for valid face mesh":"Waiting for recent expression sample";
+  card.expState.textContent=expr?.state==="error"?"Model unavailable · check jrcore-edgeAI terminal":face.mesh_status!=="ok"?"Waiting for valid face mesh":"Waiting for recent expression sample";
   return;
  }
  const scores=entry.scores,top=scores.indexOf(Math.max(...scores));
