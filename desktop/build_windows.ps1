@@ -1,7 +1,8 @@
-param([switch]$OneFile)
+param([switch]$OneFile, [string]$PythonExe = "")
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
-py -3 -m venv .venv-build
+if ($PythonExe) { & $PythonExe -m venv .venv-build }
+else { py -3 -m venv .venv-build }
 if ($LASTEXITCODE -ne 0) { throw "Virtual environment creation failed" }
 $python = ".venv-build\Scripts\python.exe"
 & $python -m pip install -r requirements.txt "pyinstaller>=6,<7"
