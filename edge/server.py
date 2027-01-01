@@ -421,7 +421,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                     compact=dict(recording=cache.status["recording_active"],temp=system.get("temperature_c"),
                          cpu=system.get("cpu_avg_30_samples"),capture=snap["capture"].get("fps"),
                          ai=snap.get("hailo",{}).get("fps"),archive=snap.get("jpeg4k",{}).get("fps"),
-                         ram=system.get("ram_used_mib"),throttled=None)
+                         ram=system.get("ram_used_mib"),throttled=None,ethernet=system.get("ethernet",{}))
                     display_status.put(display_seq,time.monotonic_ns(),encode_json(compact))
                 last_status=now; last_stats=snap
             stop.wait(.005)
