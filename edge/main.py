@@ -45,6 +45,9 @@ def arguments():
     p.add_argument("--mesh-presence",type=float,default=.5)
     p.add_argument("--mesh-max-faces",type=int,default=8,help="Per-frame mesh budget, 1-64; other faces retain SCRFD points")
     p.add_argument("--mesh-min-px",type=int,default=48,help="Minimum face short side in 4K source pixels")
+    p.add_argument("--no-head-pose",action="store_true",help="Disable CPU head pose in mesh mode")
+    p.add_argument("--head-pose-hfov",type=float,default=70.,help="Approximate horizontal FOV in degrees; measure for your lens")
+    p.add_argument("--head-pose-calibration",default=None,help="Optional JSON camera matrix/distortion at archive resolution")
     p.add_argument("--mesh-margin",type=float,default=1.35)
     p.add_argument("--main-ring",type=int,default=4,help="4K history slots in mesh mode")
     p.add_argument("--expression-experiment",action="store_true",help="Opt-in CPU visual-expression model experiment (not emotion inference)")
@@ -77,6 +80,7 @@ def arguments():
             and 1<=a.quality<=100 and 1<=a.preview_quality<=100
             and 1<=a.cv_threads<=4 and 0<a.port<65536 and a.duration>=0
             and 0<a.pose_threshold<=1 and 0<a.face_threshold<=1 and 1<=a.motion_threshold<=255
+            and 20<=a.head_pose_hfov<=150
             and 0<a.mesh_presence<=1 and 1<=a.mesh_max_faces<=64
             and 1<=a.mesh_workers<=4 and (not a.mesh_overlap or a.ai=="mesh")
             and (a.face_grid==1 or a.ai=="mesh")
