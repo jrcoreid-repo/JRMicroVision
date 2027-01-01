@@ -15,9 +15,10 @@ from network import PairAttempt, Receiver, ShutdownAttempt, TrafficActivity, Tra
 from render import RenderWorker, Layers
 from recording import Recorder, Options, ACTIVE, find_ffmpeg
 from widgets import VideoWidget, FacesWidget, fmt
+from camera_settings import CameraDialog
 import brand
 
-VERSION="0.1.3"
+VERSION="0.1.4"
 
 STYLE="""
 QWidget { font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 13px; color: #182a30; }
@@ -140,7 +141,7 @@ class Window(W.QMainWindow):
         self.root=root;self.client=None;self.pair_job=None;self.receiver=None;self.renderer=None;self.recorder=None
         self.last_render_seq=-1;self.last_painted=None;self.frame=None;self.status={};self.cards_at=0.
         self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None
-        self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None
+        self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None;self.camera_controls=False;self.camera_dialog=None
         self.traffic=None;self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")};self.traffic_lamps={};self.traffic_on={}
         self.presented=deque(maxlen=120);self.render_times=deque(maxlen=120);self.closing=False
         self.cpu_clock=(time.monotonic(),time.process_time())
@@ -199,6 +200,7 @@ class Window(W.QMainWindow):
         tool=W.QHBoxLayout();tool.setSpacing(4);tool.addWidget(label("Live camera","section"));tool.addStretch();self.layers={}
         for k,name,on in (("pose","Pose",True),("face","Face",True),("mesh","Mesh",True),("heat","Heatmap",False)):
             b=button(name,check=True);b.setChecked(on);b.toggled.connect(self.apply_layers);tool.addWidget(b);self.layers[k]=b
+        self.camera_settings=button("Camera settings");self.camera_settings.clicked.connect(self.open_camera_settings);self.camera_settings.setEnabled(False);tool.addWidget(self.camera_settings)
         self.full=button("Fullscreen");self.full.clicked.connect(self.toggle_fullscreen);tool.addWidget(self.full)
         camera.addLayout(tool);self.video=VideoWidget(self.painted);camera.addWidget(self.video,1)
         self.frame_info=ElideLabel("No live frame");camera.addWidget(self.frame_info)
@@ -288,23 +290,33 @@ class Window(W.QMainWindow):
         self.traffic=TrafficActivity();self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")}
         self.pair_job=PairAttempt(self.address.text().strip(),pin,self.traffic.mark);self.connect.setEnabled(False)
         self.pin.clear();self.notice.setText("Connecting to jrcore-edgeAI…")
-    def connected(self,client,safe_shutdown=False):
-        self.safe_shutdown=safe_shutdown
+    def connected(self,client,safe_shutdown=False,camera_controls=False):
+        self.safe_shutdown=safe_shutdown;self.camera_controls=camera_controls
         self.client=client;self.receiver=Receiver(client);self.renderer=RenderWorker(self.receiver)
         self.apply_layers();self.last_render_seq=-1;self.last_painted=None;self.presented.clear();self.render_times.clear()
         self.address.hide();self.pin.hide();self.device_hint.setText(client.url.replace("http://",""));self.device_hint.show();self.connect.setText("Disconnect");self.notice.setText("Direct Ethernet connection. Ready to observe.")
     def disconnect(self):
         if self.renderer:self.renderer.close()
         if self.receiver:self.receiver.close()
-        self.safe_shutdown=False;self.power.setEnabled(False);self.traffic=None;self.update_traffic(time.monotonic())
+        self.safe_shutdown=False;self.camera_controls=False;self.camera_settings.setEnabled(False);self.power.setEnabled(False);self.traffic=None;self.update_traffic(time.monotonic())
         self.client=None;self.receiver=None;self.renderer=None;self.frame=None;self.status={};self.video.set_frame(None);self.faces.update_data(None,{})
         if self.fs_video:self.fs_video.set_frame(None)
         self.face_count.setText("0 detected");self.frame_info.setText("No live frame")
         self.address.show();self.pin.show();self.device_hint.hide();self.connect.setText("Connect");self.connection.setText("DISCONNECTED");self.connection.setStyleSheet("")
         self.rec.setEnabled(False);self.notice.setText("Disconnected. Enter the jrcore-edgeAI PIN to reconnect.")
         for v in self.metrics.values():v.setText("—")
+    def camera_snapshot(self):
+        if self.receiver:
+            _,s=self.receiver.status.get()
+            if s and time.monotonic()-s[1]<3:return s[0].get("camera")
+        return None
+    def open_camera_settings(self):
+        if not self.client or not self.camera_controls or self.camera_dialog or self.shutdown_waiting or self.shutdown_job or (self.recorder and self.recorder.thread.is_alive()):return
+        dialog=CameraDialog(self,self.client,self.camera_snapshot);self.camera_dialog=dialog
+        try:run_dialog(dialog)
+        finally:self.camera_dialog=None;dialog.deleteLater()
     def record_start(self):
-        if not self.client or self.shutdown_waiting or self.shutdown_job or (self.recorder and self.recorder.thread.is_alive()):return
+        if not self.client or self.camera_dialog or self.shutdown_waiting or self.shutdown_job or (self.recorder and self.recorder.thread.is_alive()):return
         d=RecordingDialog(self,self.root)
         if run_dialog(d)!=W.QDialog.Accepted:return
         o=d.options();self.root=o.root
@@ -368,7 +380,7 @@ class Window(W.QMainWindow):
             _,result=self.pair_job.result.get()
             if result:
                 self.pair_job=None;self.connect.setEnabled(True)
-                if result.client:self.connected(result.client,result.safe_shutdown)
+                if result.client:self.connected(result.client,result.safe_shutdown,result.camera_controls)
                 else:self.notice.setText(result.error);self.traffic=None
         live=False
         if self.receiver and self.renderer:
@@ -409,8 +421,11 @@ class Window(W.QMainWindow):
                     self.metrics[k].setText(v)
         busy=bool(self.recorder and self.recorder.thread.is_alive())
         pending=self.shutdown_waiting or self.shutdown_job is not None
-        self.rec.setEnabled(bool(live and not busy and not self.closing and not pending));self.connect.setEnabled(not busy and not self.pair_job and not self.closing and not pending)
-        self.power.setEnabled(bool(live and self.safe_shutdown and not pending and not self.closing))
+        camera_open=self.camera_dialog is not None
+        self.camera_settings.setEnabled(bool(live and self.camera_controls and not busy and not pending and not camera_open))
+        self.camera_settings.setToolTip("Adjust live image before recording." if self.camera_controls else "Requires jrcore-edgeAI v0.6.3.")
+        self.rec.setEnabled(bool(live and not busy and not self.closing and not pending and not camera_open));self.connect.setEnabled(not busy and not self.pair_job and not self.closing and not pending and not camera_open)
+        self.power.setEnabled(bool(live and self.safe_shutdown and not pending and not self.closing and not camera_open))
         self.power.setToolTip("Finalize recording, then request system poweroff." if self.safe_shutdown else "Requires jrcore-edgeAI v0.6.1 with --safe-shutdown.")
 
         if self.recorder:
@@ -429,7 +444,7 @@ class Window(W.QMainWindow):
         self.poll_shutdown(busy)
         if self.closing and not busy:self.close()
     def closeEvent(self,event):
-        if self.shutdown_waiting or self.shutdown_job:
+        if self.shutdown_waiting or self.shutdown_job or self.camera_dialog:
             event.ignore();return
         if self.recorder and self.recorder.thread.is_alive():
             if not self.closing:
