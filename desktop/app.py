@@ -16,9 +16,10 @@ from render import RenderWorker, Layers
 from recording import Recorder, Options, FINALIZING, find_ffmpeg
 from widgets import VideoWidget, FacesWidget, fmt
 from camera_settings import CameraDialog
+from analysis_dialog import AnalysisDialog
 import brand
 
-VERSION="0.1.10"
+VERSION="0.2.0-dev"
 
 STYLE="""
 QWidget { font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 13px; color: #182a30; }
@@ -91,6 +92,8 @@ def control_icon(kind,color="#526b6b"):
         line(8,1.7,8,8);p.drawArc(C.QRectF(2.4,2.4,11.2,11.2),125*16,290*16)
     elif kind=="link":
         p.drawRoundedRect(C.QRectF(2,5,6,6),1.5,1.5);p.drawRoundedRect(C.QRectF(8,5,6,6),1.5,1.5);line(6,8,10,8)
+    elif kind=="analysis":
+        line(2,2,2,14);line(2,14,14,14);line(4,11,7,7);line(7,7,10,9);line(10,9,14,4)
     elif kind=="folder":
         p.drawRoundedRect(C.QRectF(1.7,5,12.6,8),1,1);line(2,5,2,3);line(2,3,6,3);line(6,3,8,5)
     p.end()
@@ -152,11 +155,8 @@ class RecordingDialog(W.QDialog):
         self.split=W.QComboBox()
         for name,n in (("1 minute",60),("5 minutes",300),("10 minutes",600),("15 minutes",900)):self.split.addItem(name,n)
         self.split.setCurrentIndex(1);form.addRow("Segment every",self.split)
-        self.render=W.QCheckBox("Export 1080p annotated MP4 after Stop")
         try:import PIL;has_pillow=True
         except ImportError:has_pillow=False
-        self.render.setEnabled(has_pillow and bool(find_ffmpeg()))
-        self.render.setChecked(self.render.isEnabled())
         self.face_consent=W.QCheckBox("Save face crop dataset (separate consent confirmed)")
         self.face_consent.setEnabled(has_pillow)
         self.photos=W.QComboBox()
@@ -166,8 +166,7 @@ class RecordingDialog(W.QDialog):
         layout.addLayout(form)
         archive_note=label("Always saved: clean 4K source and time-series data. No 720p video archives.","muted")
         archive_note.setWordWrap(True);layout.addWidget(archive_note)
-        layout.addWidget(self.render)
-        render_note=label("Annotated MP4 is generated from the source recording and matching AI data; may take time.","muted");render_note.setWordWrap(True);layout.addWidget(render_note)
+        render_note=label("No video rendering on Stop. Open Analysis & Render later for annotated video and graphs.","muted");render_note.setWordWrap(True);layout.addWidget(render_note)
         self.consent=W.QCheckBox("Participants consented to research recording")
         layout.addWidget(self.consent);layout.addWidget(self.face_consent)
         crop_row=W.QHBoxLayout();crop_row.addWidget(label("Face crop interval"));crop_row.addWidget(self.photos);crop_row.addStretch();layout.addLayout(crop_row)
@@ -183,7 +182,7 @@ class RecordingDialog(W.QDialog):
             W.QMessageBox.warning(self,"Recording","Choose a destination and confirm required participant consent.");return
         self.accept()
     def options(self):
-        return Options(Path(self.path.text()).expanduser().resolve(),self.split.currentData(),self.render.isChecked(),self.photos.currentData() if self.face_consent.isChecked() else 0)
+        return Options(Path(self.path.text()).expanduser().resolve(),self.split.currentData(),face_interval=self.photos.currentData() if self.face_consent.isChecked() else 0)
 
 class Window(W.QMainWindow):
     def __init__(self,url,root):
@@ -191,7 +190,7 @@ class Window(W.QMainWindow):
         self.root=root;self.client=None;self.pair_job=None;self.receiver=None;self.renderer=None;self.recorder=None
         self.last_render_seq=-1;self.last_painted=None;self.frame=None;self.status={};self.cards_at=0.;self.had_live_link=False
         self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None;self._feedback_dismissed=None;self._feedback_tone=None
-        self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None;self.camera_controls=False;self.camera_dialog=None
+        self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None;self.camera_controls=False;self.camera_dialog=None;self.analysis_dialog=None
         self.traffic=None;self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")};self.traffic_lamps={};self.traffic_on={};self.net_sample_key=None;self.net_sample_at=0.
         self.presented=deque(maxlen=120);self.render_times=deque(maxlen=120);self.closing=False
         self.cpu_clock=(time.monotonic(),time.process_time())
@@ -235,6 +234,8 @@ class Window(W.QMainWindow):
         self.power=button("jrcore-edgeAI Shutdown","power",icon="power");self.power.clicked.connect(self.request_shutdown);self.power.setEnabled(False)
         self.power.setToolTip("Pair with a shutdown-enabled jrcore-edgeAI first.")
         actions.addWidget(self.rec);actions.addWidget(self.stop_rec)
+        self.analysis_button=button("Analysis & Render",icon="analysis");self.analysis_button.clicked.connect(self.open_analysis);actions.addWidget(self.analysis_button)
+        self.analysis_button.setToolTip("Analyze a saved project offline; no device connection needed.")
         self.header_grid.addWidget(self.connection_group,0,0);self.header_grid.addWidget(self.actions_group,0,1)
         body.addWidget(panel)
         # Non-modal, compact feedback appears only for finalization or results.
@@ -309,7 +310,7 @@ class Window(W.QMainWindow):
     def relayout(self):
         self._resize_pending=False
         wide=self.width()>=960
-        mode=0 if self.width()>=1180 else 1
+        mode=0 if self.width()>=1180 and self.width()>=self.connection_group.sizeHint().width()+self.actions_group.minimumSizeHint().width()+44 else 1
         if mode!=self.header_mode:
             self.header_mode=mode
             self.header_grid.removeWidget(self.connection_group);self.header_grid.removeWidget(self.actions_group)
@@ -408,8 +409,14 @@ class Window(W.QMainWindow):
         dialog=CameraDialog(self,self.client,self.camera_snapshot);self.camera_dialog=dialog
         try:run_dialog(dialog)
         finally:self.camera_dialog=None;dialog.deleteLater()
+    def open_analysis(self):
+        if self.analysis_dialog or self.camera_dialog or self.shutdown_waiting or self.shutdown_job or self.closing or (self.recorder and self.recorder.thread.is_alive()):return
+        selected=self.recorder.snapshot().get("folder") if self.recorder else None
+        dialog=AnalysisDialog(self,self.root,selected);self.analysis_dialog=dialog
+        try:run_dialog(dialog)
+        finally:self.analysis_dialog=None;dialog.deleteLater()
     def record_start(self):
-        if not self.client or self.camera_dialog or self.shutdown_waiting or self.shutdown_job or (self.recorder and self.recorder.thread.is_alive()):return
+        if not self.client or self.camera_dialog or self.analysis_dialog or self.shutdown_waiting or self.shutdown_job or (self.recorder and self.recorder.thread.is_alive()):return
         d=RecordingDialog(self,self.root)
         if run_dialog(d)!=W.QDialog.Accepted:return
         o=d.options();self.root=o.root
@@ -595,7 +602,8 @@ class Window(W.QMainWindow):
         self.update_video_link_state(live,h)
         busy=bool(self.recorder and self.recorder.thread.is_alive())
         pending=self.shutdown_waiting or self.shutdown_job is not None
-        camera_open=self.camera_dialog is not None
+        camera_open=self.camera_dialog is not None or self.analysis_dialog is not None
+        self.analysis_button.setEnabled(not busy and not pending and not self.closing and not camera_open)
         self.camera_settings.setEnabled(bool(live and self.camera_controls and not busy and not pending and not camera_open))
         self.camera_settings.setToolTip("Adjust live image before recording." if self.camera_controls else "Requires jrcore-edgeAI v0.6.3.")
         self.rec.setEnabled(bool(live and not busy and not self.closing and not pending and not camera_open));self.connect.setEnabled(not busy and not self.pair_job and not self.closing and not pending and not camera_open)
@@ -620,7 +628,7 @@ class Window(W.QMainWindow):
         self.poll_shutdown(busy)
         if self.closing and not busy:self.close()
     def closeEvent(self,event):
-        if self.shutdown_waiting or self.shutdown_job or self.camera_dialog:
+        if self.shutdown_waiting or self.shutdown_job or self.camera_dialog or self.analysis_dialog:
             event.ignore();return
         if self.recorder and self.recorder.thread.is_alive():
             if not self.closing:
