@@ -76,6 +76,8 @@ def control_icon(kind,color="#526b6b"):
         for i in range(6):
             a=points[i];b=points[(i+1)%6];line(*a,*b);line(*a,*points[6])
         for x,y in points:circle(x,y,.5)
+    elif kind=="head":
+        line(8,8,14,8);line(8,8,8,2);line(8,8,3,13);circle(8,8,1)
     elif kind=="heat":
         for x,y,r in ((8,8,5.6),(8,8,3.6),(8,8,1.5)):circle(x,y,r)
     elif kind=="camera":
@@ -274,7 +276,7 @@ class Window(W.QMainWindow):
         tool=W.QHBoxLayout();tool.setSpacing(8);self.layers={}
         self.overlay_group=W.QFrame();self.overlay_group.setObjectName("overlayGroup")
         overlays=W.QHBoxLayout(self.overlay_group);overlays.setContentsMargins(3,2,3,2);overlays.setSpacing(3)
-        for k,name,on,hint in (("pose","Pose",True,"Body skeleton"),("face","Face",True,"Face detection and geometry"),("mesh","Mesh",True,"Dense facial landmarks"),("heat","Heatmap",False,"Image-space motion heatmap")):
+        for k,name,on,hint in (("pose","Pose",True,"Body skeleton"),("face","Face",True,"Face detection and geometry"),("mesh","Mesh",True,"Dense facial landmarks"),("head","Head",True,"Estimated head pose axes"),("heat","Heatmap",False,"Image-space motion heatmap")):
             b=button(name,check=True,icon=k);b.setToolTip(hint);b.setAccessibleName(hint);b.setChecked(on);b.toggled.connect(self.apply_layers);overlays.addWidget(b);self.layers[k]=b
         tool.addWidget(self.overlay_group);tool.addStretch(1)
         self.camera_tools=W.QFrame();self.camera_tools.setObjectName("cameraTools")
@@ -316,7 +318,7 @@ class Window(W.QMainWindow):
             self._resize_pending=True;C.QTimer.singleShot(0,self.relayout)
     def relayout(self):
         self._resize_pending=False
-        wide=self.width()>=960
+        wide=self.width()>=max(960,self.overlay_group.sizeHint().width()+self.camera_tools.sizeHint().width()+350)
         mode=0 if self.width()>=1180 and self.width()>=self.connection_group.sizeHint().width()+self.actions_group.minimumSizeHint().width()+44 else 1
         if mode!=self.header_mode:
             self.header_mode=mode
@@ -376,7 +378,7 @@ class Window(W.QMainWindow):
         else:state="waiting"
         self.set_video_link_state(state)
     def apply_layers(self,*_):
-        if self.renderer and len(self.layers)==4:self.renderer.configure(Layers(**{k:b.isChecked() for k,b in self.layers.items()}))
+        if self.renderer and len(self.layers)==5:self.renderer.configure(Layers(**{k:b.isChecked() for k,b in self.layers.items()}))
     def toggle_connect(self):
         if self.shutdown_waiting or self.shutdown_job:return
         if self.client:
