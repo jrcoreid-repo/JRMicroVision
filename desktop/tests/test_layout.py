@@ -2,9 +2,12 @@ import hashlib
 import time
 import unittest
 from pathlib import Path
-from qt_compat import Qt,QtWidgets
+from qt_compat import Qt,QtWidgets,QtGui
 from app import Window,RecordingDialog
 import brand
+import standby_brand
+from types import SimpleNamespace
+from widgets import VideoWidget
 
 class LayoutTests(unittest.TestCase):
     @classmethod
@@ -40,6 +43,44 @@ class LayoutTests(unittest.TestCase):
         w.toggle_fullscreen();self.settle()
         self.assertEqual(w.fs_video.size(),w.fs_dialog.size())
         w.fs_dialog.close();self.settle();w.close()
+
+    def test_standby_artwork_link_states_and_animation(self):
+        self.assertEqual(hashlib.sha256(standby_brand.original_bytes()).hexdigest(),
+                         "8b6d48dde2e61de02e00815e1556fa957fe388e14fabc889528973c6fb8f6b44")
+        art=standby_brand.link_image()
+        self.assertEqual((art.width(),art.height()),(1024,1017))
+        self.assertTrue(art.hasAlphaChannel())
+        w=Window("http://10.77.0.2:8000",Path.home())
+        w.timer.stop();w.resize(820,580);w.show();self.settle()
+        self.assertEqual(w.video.link_state,"waiting")
+        self.assertFalse(w.video.link_timer.isActive())
+        self.assertEqual(w.video.accessibleName(),"WAITING FOR jrcore-edgeAI LINK")
+        w.pair_job=object();w.update_video_link_state(False)
+        self.assertEqual(w.video.link_state,"connecting");self.assertTrue(w.video.link_timer.isActive())
+        w.pair_job=None;w.client=SimpleNamespace()
+        w.update_video_link_state(True,("live","Connected"))
+        self.assertEqual(w.video.link_state,"live");self.assertFalse(w.video.link_timer.isActive())
+        w.update_video_link_state(False,("stale","Waiting for live frames"))
+        self.assertEqual(w.video.link_state,"reconnecting");self.assertTrue(w.video.link_timer.isActive())
+        w.toggle_fullscreen();self.settle()
+        self.assertEqual(w.fs_video.link_state,"reconnecting")
+        w.update_video_link_state(False,("auth","Pair again"))
+        self.assertEqual(w.fs_video.link_state,"auth");self.assertFalse(w.fs_video.link_timer.isActive())
+        w.fs_dialog.close();self.settle()
+        w.disconnect();self.assertEqual(w.video.link_state,"waiting")
+        self.assertFalse(w.video.link_timer.isActive())
+        w.close()
+
+        # Passing a live frame stops the standby animation; a video paint never
+        # calls the presented-frame callback when merely drawing standby art.
+        painted=[];video=VideoWidget(painted.append);video.resize(350,180);video.show()
+        video.set_link_state("reconnecting");self.settle()
+        self.assertTrue(video.link_timer.isActive());self.assertEqual(painted,[])
+        frame=SimpleNamespace(image=QtGui.QImage(160,90,QtGui.QImage.Format_RGB32))
+        frame.image.fill(Qt.black);video.set_frame(frame);self.settle()
+        self.assertFalse(video.link_timer.isActive());self.assertIn(frame,painted)
+        video.set_frame(None);self.assertTrue(video.link_timer.isActive())
+        video.hide();self.assertFalse(video.link_timer.isActive());video.close()
 
     def test_network_indicator_and_stale_rate(self):
         w=Window("http://10.77.0.2:8000",Path.home())
