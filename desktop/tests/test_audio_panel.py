@@ -27,7 +27,19 @@ class AudioPanelTests(unittest.TestCase):
     def test_panel_is_below_camera_and_stays_idle(self):
         w=Window("http://10.77.0.2:8000",Path.home());w.timer.stop();w.resize(1360,820);w.show()
         for _ in range(6):self.app.processEvents()
-        self.assertIs(w.audio_panel.parent(),w.camera_panel)
+        self.assertIs(w.audio_panel.parent(),w.video.parent())
+        self.assertIs(w.video_stack.parent(),w.camera_panel)
+        emitted=[];w.audio_panel.settings_requested.disconnect(w.open_audio_settings);w.audio_panel.settings_requested.connect(lambda:emitted.append(True))
+        w.audio_panel.settings.click();self.assertEqual(emitted,[True])
         self.assertGreater(w.audio_panel.geometry().top(),w.video.geometry().bottom())
         self.assertIsNone(w.audio_panel.snapshot)
         w.close()
+
+    def test_gain_controls_honestly_unavailable(self):
+        from audio_panel import AudioSettingsDialog
+        dialog=AudioSettingsDialog()
+        self.assertFalse(dialog.gain.isEnabled())
+        self.assertFalse(dialog.apply.isEnabled())
+        self.assertFalse(dialog.reset.isEnabled())
+        self.assertIn("not available",dialog.status.text())
+        dialog.close()
