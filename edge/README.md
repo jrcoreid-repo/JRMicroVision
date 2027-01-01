@@ -494,6 +494,89 @@ camera, ring, transport or card refresh cadence. Cards retain the
 order and that the larger image canvas preserves crop geometry. Real
 browser layout and performance on the user's laptop still need checking.
 
+### Edge v0.4.3 — opt-in visual-expression classification experiment
+
+The model experiment adds seven normalized visual expression-category
+bars to each currently visible face card: Angry, Disgust, Fearful, Happy,
+Neutral, Sad and Surprised. These are model output categories, **not**
+measurements of internal emotion, engagement, attention, personality or
+student performance. They are not calibrated probabilities; the
+"Uncertain" threshold (highest normalized score below 0.55) is only a
+display heuristic. Use consenting participants in supervised tests; the
+experiment is disabled by default and requires mesh mode and no archive.
+Do not use these outputs to evaluate or score people in the classroom.
+No expression history is recorded, and temporary track association can
+still switch or reset under occlusion.
+
+Model: OpenCV Zoo MobileFaceNet (Apache-2.0 model directory, about 4.79 MB).
+The public model reference supplies the 112x112 RGB alignment target,
+normalization, input/output names and seven class ordering. The reference
+uses argmax; the display normalizes probability-like outputs directly
+or otherwise uses softmax of activations in auto mode (chosen on first
+sample), with explicit overrides `--expression-score-mode logits` or
+`probabilities`. This normalization is uncalibrated; confirm the correct
+output contract on the device before relying on experimental results.
+
+Install the pinned model on the Pi (verified SHA256 from the public
+model pointer; no network access is required at runtime):
+
+```bash
+cd ~/JRMicroVision-edge
+mkdir -p models
+curl -fL --retry 3 -o models/facial_expression_recognition_mobilefacenet_2022july.onnx \
+  https://huggingface.co/opencv/facial_expression_recognition/resolve/b473270576eabddaacffd08adb4bed27b3fc54e6/facial_expression_recognition_mobilefacenet_2022july.onnx
+echo '4f61307602fc089ce20488a31d4e4614e3c9753a7d6c41578c854858b183e1a9  models/facial_expression_recognition_mobilefacenet_2022july.onnx' | sha256sum -c -
+cd edge
+python3 bench_expression.py
+```
+
+The smoke test checks checksum, OpenCV CPU DNN input/output and latency
+on a synthetic tensor, not expression accuracy or actual camera latency.
+When it works, test a single consenting face first:
+
+```bash
+python3 main.py --ai mesh --no-archive --mesh-overlap --mesh-workers 2 \
+  --cv-threads 1 --detector-preprocess yuv --expression-experiment --expression-fps 3
+```
+
+Separate single-threaded CPU worker; no new Hailo model, VDevice or
+inference-owner waiting. At most 3 crop classification attempts/second
+by default (global, shared fairly between eligible temporary tracks).
+The worker reads only the latest result when ready; it uses the exact
+full-resolution ring frame, copies one I420 ROI, reduces it to 192x192
+RGB using the existing staged mesh preprocessing, and aligns to 112x112
+using the five SCRFD points. Quality gates require a current accepted
+mesh, valid points, source-face short side >=96 pixels by default, and
+alignment residual <=12 model pixels (engineering thresholds, not
+validated accuracy guarantees). Expired frames are skipped; no queues
+or old crops are substituted. The expression scores are separate from
+the exact-frame analysis packet, with original sample frame ID and
+sensor timestamp, displayed only for the current temporary track with
+a non-future sample age <=2.5 seconds. Scores are not interpolated;
+bars are hidden when no valid sample. The worker reports a heartbeat
+when idle, and model load/run failures disable the experiment and
+report an error without intentionally stopping the main engine.
+
+The existing status strip remains light; per-face bars use neutral
+colors. Diagnostic stage "expression" reports actual classified crops/s,
+last crop+preprocess+infer time and failure status. `/status` includes
+experiment state and attempt/expiry/alignment counts. The local
+benchmark prints these as well. At 3 total attempts/s, 1 face can
+receive up to 3 updates/s, 3 faces about 1 each (if valid and feasible).
+Many faces may have no recent result due to the global budget. Do not
+interpret missing results as a neutral expression.
+
+References:
+- https://github.com/opencv/opencv_zoo/tree/main/models/facial_expression_recognition
+- https://github.com/opencv/opencv_zoo/blob/main/models/facial_expression_recognition/facial_fer_model.py
+- https://huggingface.co/opencv/facial_expression_recognition/blob/main/facial_expression_recognition_mobilefacenet_2022july.onnx
+
+Development: 42 Python tests passed (4 real OpenCV tests skipped); Node
+viewer checks include non-future and non-expired samples, disabled mode,
+and matching track card. Mock CPU worker tests verify exact crop and
+expiry handling. The actual ONNX model, OpenCV runtime, Pi load and
+face-expression accuracy are not tested in the development environment.
+
 ### Phase 3 — laptop archive
 
 Copy only `edge/record_client.py` to a Windows laptop with Python 3 or clone the repository there. No pip dependencies for this client.
