@@ -17,7 +17,7 @@ from recording import Recorder, Options, FINALIZING, find_ffmpeg
 from widgets import VideoWidget, FacesWidget, fmt
 from camera_settings import CameraDialog
 from analysis_dialog import AnalysisDialog
-from audio_panel import AudioPanel
+from audio_panel import AudioPanel, AudioSettingsDialog
 import brand
 
 VERSION="0.2.0-dev"
@@ -191,7 +191,7 @@ class Window(W.QMainWindow):
         self.root=root;self.client=None;self.pair_job=None;self.receiver=None;self.renderer=None;self.recorder=None
         self.last_render_seq=-1;self.last_painted=None;self.frame=None;self.status={};self.cards_at=0.;self.had_live_link=False
         self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None;self._feedback_dismissed=None;self._feedback_tone=None
-        self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None;self.camera_controls=False;self.camera_dialog=None;self.analysis_dialog=None
+        self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None;self.camera_controls=False;self.camera_dialog=None;self.analysis_dialog=None;self.audio_dialog=None
         self.traffic=None;self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")};self.traffic_lamps={};self.traffic_on={};self.net_sample_key=None;self.net_sample_at=0.
         self.presented=deque(maxlen=120);self.render_times=deque(maxlen=120);self.closing=False
         self.cpu_clock=(time.monotonic(),time.process_time())
@@ -281,9 +281,13 @@ class Window(W.QMainWindow):
         tools=W.QHBoxLayout(self.camera_tools);tools.setContentsMargins(0,0,0,0);tools.setSpacing(4)
         self.full=button("",icon="full");self.full.setAccessibleName("Fullscreen");self.full.setToolTip("Fullscreen");self.full.clicked.connect(self.toggle_fullscreen);tools.addWidget(self.full)
         self.camera_settings=button("Camera settings",icon="camera");self.camera_settings.setAccessibleName("Camera settings");self.camera_settings.clicked.connect(self.open_camera_settings);self.camera_settings.setEnabled(False);tools.addWidget(self.camera_settings)
-        tool.addWidget(self.camera_tools);camera.addLayout(tool);self.video=VideoWidget(self.painted);camera.addWidget(self.video,1)
+        tool.addWidget(self.camera_tools);camera.addLayout(tool)
+        self.video_stack=W.QWidget();self.video_stack.setStyleSheet("QWidget#videoStack {background:#101b20;}");self.video_stack.setObjectName("videoStack")
+        stack=W.QVBoxLayout(self.video_stack);stack.setContentsMargins(0,0,0,0);stack.setSpacing(0)
+        self.video=VideoWidget(self.painted);stack.addWidget(self.video,1)
+        self.audio_panel=AudioPanel();self.audio_panel.settings_requested.connect(self.open_audio_settings);stack.addWidget(self.audio_panel)
+        camera.addWidget(self.video_stack,1)
         self.frame_info=ElideLabel("No live frame");camera.addWidget(self.frame_info)
-        self.audio_panel=AudioPanel();camera.addWidget(self.audio_panel)
         self.face_panel=W.QWidget();faces_layout=W.QVBoxLayout(self.face_panel);faces_layout.setContentsMargins(4,0,0,0);faces_layout.setSpacing(5)
         row=W.QHBoxLayout();row.addWidget(label("Face activity","section"));row.addStretch();self.face_count=label("0 detected","muted");row.addWidget(self.face_count);faces_layout.addLayout(row)
         self.face_scroll=W.QScrollArea();self.face_scroll.setWidgetResizable(True);self.face_scroll.setAlignment(Qt.AlignTop|Qt.AlignLeft)
@@ -411,6 +415,11 @@ class Window(W.QMainWindow):
         dialog=CameraDialog(self,self.client,self.camera_snapshot);self.camera_dialog=dialog
         try:run_dialog(dialog)
         finally:self.camera_dialog=None;dialog.deleteLater()
+    def open_audio_settings(self):
+        if self.audio_dialog or self.camera_dialog or self.analysis_dialog or self.shutdown_waiting or self.shutdown_job or self.closing:return
+        dialog=AudioSettingsDialog(self,self.audio_panel.snapshot);self.audio_dialog=dialog
+        try:run_dialog(dialog)
+        finally:self.audio_dialog=None;dialog.deleteLater()
     def open_analysis(self):
         if self.analysis_dialog or self.camera_dialog or self.shutdown_waiting or self.shutdown_job or self.closing or (self.recorder and self.recorder.thread.is_alive()):return
         selected=self.recorder.snapshot().get("folder") if self.recorder else None
@@ -604,7 +613,8 @@ class Window(W.QMainWindow):
         self.update_video_link_state(live,h)
         busy=bool(self.recorder and self.recorder.thread.is_alive())
         pending=self.shutdown_waiting or self.shutdown_job is not None
-        camera_open=self.camera_dialog is not None or self.analysis_dialog is not None
+        camera_open=self.camera_dialog is not None or self.analysis_dialog is not None or self.audio_dialog is not None
+        self.audio_panel.settings.setEnabled(not pending and not self.closing and not camera_open)
         self.analysis_button.setEnabled(not busy and not pending and not self.closing and not camera_open)
         self.camera_settings.setEnabled(bool(live and self.camera_controls and not busy and not pending and not camera_open))
         self.camera_settings.setToolTip("Adjust live image before recording." if self.camera_controls else "Requires jrcore-edgeAI v0.6.3.")
@@ -630,7 +640,7 @@ class Window(W.QMainWindow):
         self.poll_shutdown(busy)
         if self.closing and not busy:self.close()
     def closeEvent(self,event):
-        if self.shutdown_waiting or self.shutdown_job or self.camera_dialog or self.analysis_dialog:
+        if self.shutdown_waiting or self.shutdown_job or self.camera_dialog or self.analysis_dialog or self.audio_dialog:
             event.ignore();return
         if self.recorder and self.recorder.thread.is_alive():
             if not self.closing:
