@@ -3,6 +3,7 @@ import math
 from qt_compat import QtCore as C, QtGui as G, QtWidgets as W, Qt
 from protocol import box, integer, number, expression_for, EXPRESSION_LABELS
 from render import pen
+from standby_brand import link_image
 
 ACCENT="#168675";INK="#182a30";MUTED="#65767c";LINE="#dbe3e2"
 BAR_COLORS=("#d96f65","#92b086","#ad91c8","#e0af52","#8da4ad","#72a7d6","#e69c75")
@@ -14,15 +15,85 @@ def text(p,rect,string,size=13,color=INK,bold=False,flags=Qt.AlignLeft|Qt.AlignV
 def fmt(value,suffix="",digits=1):
     return f"{value:.{digits}f}{suffix}" if number(value) else "—"
 
+# These describe the video link, not physical Ethernet carrier state.
+LINK_STATES={
+    "waiting":("WAITING FOR jrcore-edgeAI LINK","",False),
+    "connecting":("ESTABLISHING CONNECTION","",True),
+    "reconnecting":("SIGNAL LOST — RECONNECTING","",True),
+    "auth":("LINK AUTHORIZATION EXPIRED","Disconnect and enter a new PIN",False),
+    "shutdown":("WAITING FOR jrcore-edgeAI LINK","Device shutdown requested",False),
+    "check":("CHECK jrcore-edgeAI DEVICE","Shutdown status unknown",False),
+    "live":("WAITING FOR jrcore-edgeAI LINK","",False),
+}
+
 class VideoWidget(W.QWidget):
     def __init__(self,on_paint):
         super().__init__();self.frame=None;self.on_paint=on_paint
         self.setMinimumHeight(140);self.setSizePolicy(W.QSizePolicy.Expanding,W.QSizePolicy.Expanding)
+        self.link_state="waiting";self.logo=link_image();self.dot_phase=0;self.dot_rect=C.QRect()
+        self.link_timer=C.QTimer(self);self.link_timer.setInterval(400);self.link_timer.timeout.connect(self.advance_dots)
+        self.setAccessibleName(LINK_STATES[self.link_state][0])
+    def set_link_state(self,state):
+        if state not in LINK_STATES:raise ValueError("Unknown video link state")
+        if state==self.link_state:return
+        self.link_state=state;self.dot_phase=0
+        if self.frame is None:
+            self.setAccessibleName(LINK_STATES[state][0]);self.update()
+        self.sync_link_timer()
+    def sync_link_timer(self):
+        animate=self.frame is None and LINK_STATES[self.link_state][2] and self.isVisible()
+        if animate:
+            if not self.link_timer.isActive():self.link_timer.start()
+        elif self.link_timer.isActive():self.link_timer.stop()
+    def advance_dots(self):
+        if self.frame is not None or not LINK_STATES[self.link_state][2] or not self.isVisible():
+            self.link_timer.stop();return
+        self.dot_phase=(self.dot_phase+1)%3
+        if self.dot_rect.isValid():self.update(self.dot_rect)
+    def showEvent(self,event):
+        super().showEvent(event);self.sync_link_timer()
+    def hideEvent(self,event):
+        self.link_timer.stop();super().hideEvent(event)
     def set_frame(self,frame):
-        self.frame=frame;self.update()
+        self.frame=frame
+        name="Live camera" if frame is not None else LINK_STATES[self.link_state][0]
+        if self.accessibleName()!=name:self.setAccessibleName(name)
+        self.sync_link_timer();self.update()
+    def draw_standby(self,p,event):
+        title,subtitle,animate=LINK_STATES[self.link_state]
+        w,h=self.width(),self.height()
+        if w<=0 or h<=0:return
+        size=min(180,w*.30,h*.32)
+        font_size=15 if w>=500 else 12 if w>=300 else 10
+        font=G.QFont("Segoe UI");font.setPixelSize(font_size);font.setLetterSpacing(G.QFont.AbsoluteSpacing,.7)
+        while font.pixelSize()>8 and G.QFontMetricsF(font).horizontalAdvance(title)>max(1,w-16):
+            font.setPixelSize(font.pixelSize()-1)
+        title_h=max(12,G.QFontMetricsF(font).height()+4)
+        gap=16 if h>=250 else 9
+        bottom_h=17 if subtitle else 12
+        logo_w=size;logo_h=size*self.logo.height()/max(1,self.logo.width())
+        if logo_h>size:logo_w*=size/logo_h;logo_h=size
+        block_h=logo_h+gap+title_h+7+bottom_h
+        top=max(0,(h-block_h)/2)
+        logo_rect=C.QRectF((w-logo_w)/2,top,logo_w,logo_h)
+        title_rect=C.QRectF(4,top+logo_h+gap,max(0,w-8),title_h)
+        bottom=C.QRectF(4,title_rect.bottom()+7,max(0,w-8),bottom_h)
+        if event.rect().intersects(logo_rect.toAlignedRect()):
+            p.setRenderHint(G.QPainter.SmoothPixmapTransform,True);p.drawImage(logo_rect,self.logo)
+        if event.rect().intersects(title_rect.toAlignedRect()):
+            p.setFont(font);p.setPen(G.QColor("#d0dadd"));p.drawText(title_rect,Qt.AlignCenter,title)
+        self.dot_rect=bottom.toAlignedRect()
+        if event.rect().intersects(self.dot_rect):
+            if subtitle:
+                text(p,bottom,subtitle,11,"#8ea0a8",False,Qt.AlignCenter)
+            else:
+                p.setPen(Qt.NoPen)
+                for i in range(3):
+                    p.setBrush(G.QColor("#8ed7c1" if animate and i==self.dot_phase else "#43565d"))
+                    p.drawEllipse(C.QPointF(w/2+(i-1)*12,bottom.center().y()),2.5,2.5)
     def paintEvent(self,event):
         p=G.QPainter(self);p.setRenderHint(G.QPainter.Antialiasing,True)
-        p.fillRect(self.rect(),G.QColor("#101b20"))
+        p.fillRect(event.rect(),G.QColor("#101b20"))
         if self.frame:
             im=self.frame.image
             scale=min(self.width()/im.width(),self.height()/im.height())
@@ -30,7 +101,7 @@ class VideoWidget(W.QWidget):
             p.setRenderHint(G.QPainter.SmoothPixmapTransform,True)
             p.drawImage(C.QRectF((self.width()-ww)/2,(self.height()-hh)/2,ww,hh),im)
         else:
-            text(p,C.QRectF(self.rect()),"Waiting for camera",15,"#b6c5c9",False,Qt.AlignCenter)
+            self.draw_standby(p,event)
         p.end()
         if self.frame:self.on_paint(self.frame)
 

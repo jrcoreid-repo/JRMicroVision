@@ -18,7 +18,7 @@ from widgets import VideoWidget, FacesWidget, fmt
 from camera_settings import CameraDialog
 import brand
 
-VERSION="0.1.8"
+VERSION="0.1.9"
 
 STYLE="""
 QWidget { font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 13px; color: #182a30; }
@@ -189,7 +189,7 @@ class Window(W.QMainWindow):
     def __init__(self,url,root):
         super().__init__();self.setWindowTitle("JR-CORE MicroVision v"+VERSION);self.resize(1360,820);self.setMinimumSize(820,580)
         self.root=root;self.client=None;self.pair_job=None;self.receiver=None;self.renderer=None;self.recorder=None
-        self.last_render_seq=-1;self.last_painted=None;self.frame=None;self.status={};self.cards_at=0.
+        self.last_render_seq=-1;self.last_painted=None;self.frame=None;self.status={};self.cards_at=0.;self.had_live_link=False
         self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None;self._feedback_dismissed=None;self._feedback_tone=None
         self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None;self.camera_controls=False;self.camera_dialog=None
         self.traffic=None;self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")};self.traffic_lamps={};self.traffic_on={};self.net_sample_key=None;self.net_sample_at=0.
@@ -349,9 +349,24 @@ class Window(W.QMainWindow):
             self.fs_dialog.close();return
         dialog=FullscreenDialog(self,self.painted,self.frame)
         self.fs_dialog=dialog;self.fs_video=dialog.video
+        self.fs_video.set_link_state(self.video.link_state)
         def closed(*_):
             self.fs_dialog=None;self.fs_video=None;dialog.deleteLater()
         dialog.finished.connect(closed);dialog.showFullScreen()
+    def set_video_link_state(self,state):
+        self.video.set_link_state(state)
+        if self.fs_video:self.fs_video.set_link_state(state)
+    def update_video_link_state(self,live,health=None):
+        if live:
+            self.had_live_link=True;state="live"
+        elif self.pair_job:state="connecting"
+        elif self.client:
+            if health and health[0]=="auth":state="auth"
+            else:state="reconnecting" if self.had_live_link else "connecting"
+        elif self.connection.text()=="POWEROFF QUEUED":state="shutdown"
+        elif self.connection.text()=="CHECK DEVICE":state="check"
+        else:state="waiting"
+        self.set_video_link_state(state)
     def apply_layers(self,*_):
         if self.renderer and len(self.layers)==4:self.renderer.configure(Layers(**{k:b.isChecked() for k,b in self.layers.items()}))
     def toggle_connect(self):
@@ -365,9 +380,10 @@ class Window(W.QMainWindow):
         if len(pin)!=6 or not pin.isascii() or not pin.isdigit():self.notice.setText("Enter a six-digit numeric PIN.");return
         self.traffic=TrafficActivity();self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")}
         self.pair_job=PairAttempt(self.address.text().strip(),pin,self.traffic.mark);self.connect.setEnabled(False)
-        self.pin.clear();self.notice.setText("Connecting to jrcore-edgeAI…")
+        self.pin.clear();self.notice.setText("Connecting to jrcore-edgeAI…");self.set_video_link_state("connecting")
     def connected(self,client,safe_shutdown=False,camera_controls=False):
-        self.safe_shutdown=safe_shutdown;self.camera_controls=camera_controls
+        self.safe_shutdown=safe_shutdown;self.camera_controls=camera_controls;self.had_live_link=False
+        self.set_video_link_state("connecting")
         self.client=client;self.receiver=Receiver(client);self.renderer=RenderWorker(self.receiver)
         self.apply_layers();self.last_render_seq=-1;self.last_painted=None;self.presented.clear();self.render_times.clear()
         self.address.hide();self.pin.hide();self.device_hint.setText(client.url.replace("http://",""));self.device_hint.show();self.connect.setText("Disconnect");self.notice.setText("Direct Ethernet connection. Ready to observe.")
@@ -377,6 +393,7 @@ class Window(W.QMainWindow):
         self.safe_shutdown=False;self.camera_controls=False;self.camera_settings.setEnabled(False);self.power.setEnabled(False);self.traffic=None;self.update_traffic(time.monotonic());self.net_sample_key=None;self.net_sample_at=0.;self.set_net_rate("—","No fresh Ethernet telemetry.")
         self.client=None;self.receiver=None;self.renderer=None;self.frame=None;self.status={};self.video.set_frame(None);self.faces.update_data(None,{})
         if self.fs_video:self.fs_video.set_frame(None)
+        self.had_live_link=False;self.set_video_link_state("waiting")
         self.face_count.setText("0 detected");self.frame_info.setText("No live frame")
         self.address.show();self.pin.show();self.device_hint.hide();self.connect.setText("Connect");self.connection.setText("DISCONNECTED");self.connection.setStyleSheet("")
         self.rec.setEnabled(False);self.notice.setText("Disconnected. Enter the jrcore-edgeAI PIN to reconnect.")
@@ -537,13 +554,13 @@ class Window(W.QMainWindow):
                 self.pair_job=None;self.connect.setEnabled(True)
                 if result.client:self.connected(result.client,result.safe_shutdown,result.camera_controls)
                 else:self.notice.setText(result.error);self.traffic=None
-        live=False
+        live=False;h=None
         if self.receiver and self.renderer:
             _,h=self.receiver.health.get();_,s=self.receiver.status.get()
             if s:self.status=s[0]
             seq,frame=self.renderer.output.get()
             live=bool(frame and now-frame.decoded.packet.received_at<2.5 and h and h[0]=="live")
-            if live and seq!=self.last_render_seq:
+            if live and (seq!=self.last_render_seq or self.frame is None):
                 self.last_render_seq=seq;self.frame=frame;self.video.set_frame(frame)
                 if self.fs_video:self.fs_video.set_frame(frame)
             if not live and self.frame:
@@ -575,6 +592,7 @@ class Window(W.QMainWindow):
                 fresh=s and now-s[1]<3
                 for k,v in (("capture",fmt(st.get("capture",{}).get("fps_sustained")," fps") if fresh else "—"),("ai",fmt(st.get("hailo",{}).get("fps_sustained")," fps") if fresh else "—"),("display",fmt(fps," fps")),("latency",fmt(p95," ms")),("temp",fmt(sysm.get("temperature_c")," °C") if fresh else "—"),("ram",fmt(sysm.get("ram_used_mib")," MiB",0) if fresh else "—")):
                     self.metrics[k].setText(v)
+        self.update_video_link_state(live,h)
         busy=bool(self.recorder and self.recorder.thread.is_alive())
         pending=self.shutdown_waiting or self.shutdown_job is not None
         camera_open=self.camera_dialog is not None
