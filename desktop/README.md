@@ -32,6 +32,27 @@ installed. It remains compatible with existing jrcore-edgeAI v0.6.x devices.
   finished outputs. For a fresh analysis or audio changes, rename the
   analysis_results folder before reopening. If an export fails, preserve
   or rename its .partial/work outputs before retrying.
+- The offline report now adds a shared first-archive-frame timeline:
+  one-minute movement heatmap, per-minute room heatmaps with a common scale,
+  observed visual expression score heatmap (equal weight per observed
+  temporary track), observation coverage and downloadable
+  `classroom_minutes.csv` / `spatial_motion_minutes.csv.gz`.
+  Scores are experimental model outputs, not a measure of emotion or
+  engagement, and missing observations are not fabricated.
+- Optional timestamped PCM16 WAV sidecars produce an audio waveform,
+  RMS/peak level chart, `audio_levels.csv` and `audio_gain.csv`. The
+  level logs contain one-second blocks, sample indexes/counts, nominal
+  timestamps, min/max PCM, RMS/peak dBFS, clipping and silence flags;
+  original WAVs are untouched. The gain CSV reads only explicitly
+  applied events from a future per-part `audio_controls.csv`
+  (sensor_ns,input_gain_db,software_gain_db,status=applied).
+  No gain is estimated from amplitude. Missing audio/gain is shown as
+  unavailable, not zero. Sidecar times are nominal-rate estimates until
+  hardware sync/drift is validated. No FFT or speech analysis.
+  Pre-v2 cached reports are automatically preserved in
+  `report_previous_NNN` and upgraded without rerendering existing MP4s.
+  To regenerate a current report after changing its source sidecars, rename
+  only `analysis_results/report` and run report-only mode again.
 - The live camera column now has a compact 66px native waveform/level monitor.
   It draws only real bounded envelope/level snapshots from a future transport.
   Without audio the status is "No audio stream", with an empty meter and no
