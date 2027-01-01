@@ -10,11 +10,12 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.parse import urlsplit, parse_qs
+from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 from record_session import EdgeClient, record
-from export_session import export_csv, render_session, read_manifest, export_face_samples
+from export_session import export_csv, render_session, read_manifest, export_face_samples, find_ffmpeg
+from display_record import DisplayArchive
 
 HERE=Path(__file__).resolve().parent
 
@@ -23,8 +24,9 @@ class Manager:
         self.client=client;self.root=root;self.min_free=min_free
         self.lock=threading.Lock();self.thread=None;self.stop=None
         self.photos_available=bool(importlib.util.find_spec("PIL"))
-        self.render_available=bool(self.photos_available and shutil.which("ffmpeg"))
-        self.state=dict(state="idle",render_available=self.render_available,photos_available=self.photos_available,root=str(root))
+        self.render_available=bool(self.photos_available and find_ffmpeg())
+        self.display=None;self.seconds=300
+        self.state=dict(state="idle",paired=bool(client.token),render_available=self.render_available,photos_available=self.photos_available,root=str(root))
 
     def snapshot(self):
         with self.lock:return dict(self.state)
@@ -36,7 +38,37 @@ class Manager:
                     self.state[k]=v
             if values.get("state")=="recording":self.state.pop("message",None)
 
-    def start(self,seconds,render,consent,render_mode="both",face_seconds=0,face_consent=False):
+    def pair(self,pin):
+        with self.lock:
+            if self.thread and self.thread.is_alive():raise ValueError("Session active")
+            try:self.client.pair(pin)
+            except HTTPError as exc:
+                raise ValueError("Too many attempts; wait one minute" if exc.code==429 else "PIN rejected") from exc
+            except OSError as exc:raise ValueError("Pi unavailable; check Ethernet") from exc
+            self.state["paired"]=True
+
+    def disconnect(self):
+        with self.lock:
+            if self.thread and self.thread.is_alive():raise ValueError("Stop the session first")
+            self.client.token="";self.state["paired"]=False
+
+    def capture_display(self,session,frame_id,sensor_ns,jpeg):
+        with self.lock:
+            if self.state.get("state")!="recording" or session!=self.state.get("session_id") or not self.state.get("outputs",{}).get("display_capture"):
+                return
+            if self.display is None:self.display=DisplayArchive(Path(self.state["folder"]),self.seconds)
+            if self.display.write(frame_id,sensor_ns,jpeg):
+                self.state.update(display_frames=self.display.count,display_id_gaps=self.display.gaps)
+
+    def close_display(self):
+        with self.lock:
+            if self.display:
+                try:self.display.close()
+                finally:self.display=None
+
+    def start(self,seconds,render,consent,render_mode="both",face_seconds=0,face_consent=False,display_capture=True):
+        if not self.client.token:raise ValueError("Pair the device first")
+        if type(display_capture) is not bool:raise ValueError("Invalid display option")
         if consent is not True:raise ValueError("Confirm participant consent before starting")
         if type(seconds) is not int or not 5<=seconds<=1800:raise ValueError("Segment length must be 5–1800 seconds")
         if type(render) is not bool or (render and not self.render_available):
@@ -46,12 +78,12 @@ class Manager:
             raise ValueError("Face photo interval must be off or 5–300 seconds")
         if face_seconds and (face_consent is not True or not self.photos_available):
             raise ValueError("Face photos require explicit participant consent and Pillow")
-        outputs=dict(require_preview=True,render=render,render_mode=render_mode,
+        outputs=dict(require_preview=True,display_capture=display_capture,render=render,render_mode=render_mode,
                      face_sample_seconds=face_seconds,face_sample_consent=bool(face_seconds and face_consent is True))
         with self.lock:
             if self.thread and self.thread.is_alive():raise ValueError("Previous session still active")
-            self.stop=threading.Event()
-            self.state=dict(state="starting",frames=0,parts=0,bytes=0,elapsed_s=0,history_missing=0,
+            self.stop=threading.Event();self.seconds=seconds
+            self.state=dict(state="starting",paired=True,display_frames=0,display_id_gaps=0,frames=0,parts=0,bytes=0,elapsed_s=0,history_missing=0,
                             video_id_gaps=0,preview_id_gaps=0,preview_frames=0,render_available=self.render_available,
                             photos_available=self.photos_available,root=str(self.root),outputs=outputs)
             self.thread=threading.Thread(target=self.run,args=(seconds,outputs),name="session-recorder")
@@ -61,6 +93,14 @@ class Manager:
         folder=None
         try:
             folder=record(self.client,self.root,seconds,self.stop,self.update,self.min_free,outputs)
+            self.update(dict(state="exporting",folder=str(folder)))
+            self.close_display()
+            from record_session import atomic_json
+            manifest=read_manifest(folder)
+            snap=self.snapshot()
+            manifest["display_archive"]={"frames":snap.get("display_frames",0),"source_id_gaps":snap.get("display_id_gaps",0),
+                                         "kind":"client_canvas_jpeg", "independent_part_clock":True}
+            atomic_json(folder/"session.json",manifest)
             if read_manifest(folder).get("stop_reason")=="disk_reserve":
                 self.update(dict(state="complete",folder=str(folder),
                                  message="Disk reserve reached. Recording saved; free space before running export_session.py."))
@@ -80,6 +120,8 @@ class Manager:
             self.update(dict(state="complete",rendered_segments=len(rendered)))
         except Exception as exc:
             self.update(dict(state="error",message=str(exc)[:400]))
+            try:self.close_display()
+            except Exception:pass
 
     def request_stop(self):
         with self.lock:
@@ -127,7 +169,9 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/recorder/status":return self.obj(200,self.server.manager.snapshot())
             if path not in ("/frame","/status","/motion","/analysis"):return self.obj(404,dict(error="Unknown path"))
             try:
-                with urlopen(self.server.manager.client.url+self.path,timeout=4) as r:
+                client=self.server.manager.client
+                if not client.token:return self.obj(401,dict(error="Pair device first"))
+                with urlopen(Request(client.url+self.path,headers={"Authorization":"Bearer "+client.token}),timeout=4) as r:
                     body=r.read(8*1024**2+1)
                     if len(body)>8*1024**2:raise ValueError("Preview packet too large")
                     return self.reply(r.status,body,r.headers.get("Content-Type","application/octet-stream"))
@@ -139,6 +183,19 @@ class Handler(BaseHTTPRequestHandler):
             # Reject cross-site form/API actions and DNS rebinding; localhost only.
             if not self.allowed_host() or self.headers.get("Origin")!=self.server.origin:
                 return self.obj(403,dict(error="Local same-origin request required"))
+            if urlsplit(self.path).path=="/recorder/display":
+                try:
+                    if self.headers.get("Content-Type")!="image/jpeg":raise ValueError("JPEG required")
+                    n=int(self.headers.get("Content-Length","0"))
+                    if not 0<n<=2*1024*1024:raise ValueError("Invalid display size")
+                    q=parse_qs(urlsplit(self.path).query)
+                    fid=int(q["frame_id"][0]);ns=int(q["sensor_ns"][0])
+                    if fid<1 or ns<1:raise ValueError("Invalid frame")
+                    jpeg=self.rfile.read(n)
+                    if len(jpeg)!=n:raise ValueError("Incomplete JPEG")
+                    self.server.manager.capture_display(q["session"][0],fid,ns,jpeg)
+                    return self.reply(204)
+                except (ValueError,KeyError,IndexError,OSError) as exc:return self.obj(400,dict(error=str(exc)))
             if self.headers.get("Content-Type","").split(";")[0]!="application/json":
                 return self.obj(415,dict(error="JSON required"))
             try:
@@ -148,7 +205,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(data,dict):raise ValueError("Expected object")
                 if self.path=="/recorder/start":
                     self.server.manager.start(data.get("segment_seconds"),data.get("render",False),data.get("consent"),
-                        data.get("render_mode","both"),data.get("face_sample_seconds",0),data.get("face_sample_consent",False))
+                        data.get("render_mode","both"),data.get("face_sample_seconds",0),data.get("face_sample_consent",False),data.get("display_capture",True))
+                elif self.path=="/recorder/disconnect":self.server.manager.disconnect()
+                elif self.path=="/recorder/pair":self.server.manager.pair(data.get("pin"))
                 elif self.path=="/recorder/stop":self.server.manager.request_stop()
                 else:return self.obj(404,dict(error="Unknown path"))
                 return self.obj(200,self.server.manager.snapshot())
@@ -164,8 +223,7 @@ def main():
     p.add_argument("--no-open",action="store_true")
     a=p.parse_args()
     if not 0<a.port<65536 or not .5<=a.min_free_gib<=100:p.error("Invalid port or disk reserve")
-    token=os.environ.get("MICROVISION_RECORD_TOKEN") or getpass.getpass("Paste recorder token from Pi terminal: ")
-    if not token:raise SystemExit("Token required")
+    token=os.environ.get("MICROVISION_RECORD_TOKEN","")
     root=a.root.expanduser().resolve()
     manager=Manager(EdgeClient(a.url,token),root,int(a.min_free_gib*1024**3))
     server=LocalServer(a.port,manager)
