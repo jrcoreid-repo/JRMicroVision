@@ -1,15 +1,46 @@
 import json
 import multiprocessing as mp
 import struct
+import tempfile
+from pathlib import Path
 import unittest
 import numpy as np
 from shared import Slot, FrameRing
-from server import Cache,packet
+from server import Cache,packet,EthernetTraffic
 from inference import decode_pose,decode_face,suppress,add_mesh,Profiler
 from mesh import square_roi,copy_yuv_crops,decode_mesh
 
 
 class TestEdge(unittest.TestCase):
+    def test_ethernet_rate_uses_monotonic_elapsed_bytes_and_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/"statistics").mkdir()
+            def counters(rx,tx,carrier=1):
+                (root/"carrier").write_text(str(carrier))
+                (root/"statistics/rx_bytes").write_text(str(rx))
+                (root/"statistics/tx_bytes").write_text(str(tx))
+            at=[10.]
+            sampler=EthernetTraffic(root,clock=lambda:at[0])
+            counters(100,200)
+            self.assertEqual(sampler.sample()["reason"],"warming_up")
+            at[0]=12.;counters(250100,2250200)
+            value=sampler.sample()
+            self.assertTrue(value["available"])
+            self.assertEqual((value["rx_bps"],value["tx_bps"],value["total_bps"]),(1000000,9000000,10000000))
+            at[0]=13.
+            self.assertEqual(sampler.sample()["total_bps"],0)
+            at[0]=14.;counters(0,0)
+            self.assertEqual(sampler.sample()["reason"],"counter_reset_or_gap")
+            at[0]=15.;counters(100,100,carrier=0)
+            self.assertEqual(sampler.sample()["reason"],"link_down")
+            self.assertEqual(EthernetTraffic(root,mock=True).sample()["reason"],"mock")
+            counters(100,100);at[0]=16.
+            self.assertEqual(sampler.sample()["reason"],"warming_up")
+            at[0]=30.
+            self.assertEqual(sampler.sample()["reason"],"counter_reset_or_gap")
+            (root/"statistics/tx_bytes").unlink()
+            self.assertEqual(sampler.sample()["reason"],"unavailable")
+
     def test_latest_slot(self):
         s=Slot(mp.get_context("spawn"),10)
         self.assertIsNone(s.get())

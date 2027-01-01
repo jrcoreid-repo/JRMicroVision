@@ -41,6 +41,28 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(w.fs_video.size(),w.fs_dialog.size())
         w.fs_dialog.close();self.settle();w.close()
 
+    def test_network_indicator_and_stale_rate(self):
+        w=Window("http://10.77.0.2:8000",Path.home())
+        w.timer.stop();w.resize(820,580);w.show();self.settle()
+        self.assertEqual(w.width(),820)
+        self.assertEqual(w.traffic_lamps["tx"].text(),"TX")
+        self.assertEqual(w.traffic_lamps["rx"].text(),"RX")
+        self.assertEqual(w.traffic_lamps["tx"].width(),27)
+        self.assertIn("background:",w.traffic_lamps["tx"].styleSheet())
+        self.assertEqual(w.net_rate.text(),"—")
+        status={"sample_monotonic_s":10,"system":{"ethernet":{"interface":"eth0","source":"linux_netdev_bytes","available":True,"tx_bps":18000000,"rx_bps":300000}}}
+        w.update_net_rate((status,100.),100.)
+        self.assertEqual(w.net_rate.text(),"18.3 Mbps")
+        self.assertIn("300.0 Kbps",w.net_rate.toolTip())
+        # A repeatedly fetched but unchanged server sample is stale.
+        w.update_net_rate((status,104.),104.)
+        self.assertEqual(w.net_rate.text(),"—")
+        w.update_net_rate((dict(status,sample_monotonic_s=11),105.),105.)
+        self.assertEqual(w.net_rate.text(),"18.3 Mbps")
+        w.update_net_rate((status,105.),109.)
+        self.assertEqual(w.net_rate.text(),"—")
+        w.close()
+
     def test_record_options_face_consent_and_interval(self):
         dialog=RecordingDialog(None,Path.home())
         self.assertFalse(dialog.face_consent.isChecked())

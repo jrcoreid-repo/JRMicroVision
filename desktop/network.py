@@ -1,5 +1,6 @@
 """Direct private-LAN client. No browser, local web server or inference runtime."""
 import json
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -28,6 +29,31 @@ class TrafficPulse:
         if count!=self.count and now>=self.ready and 0<=now-at<=.25:
             self.count=count;self.until=now+.10;self.ready=now+.20
         return now<self.until
+
+
+def format_bps(bps):
+    """SI bit/s (not bytes/s); retain resolution for low-rate LAN traffic."""
+    if type(bps) not in (int,float) or not math.isfinite(bps) or bps<0:return "—"
+    return f"{bps/1e6:.1f} Mbps" if bps>=1e6 else f"{bps/1e3:.1f} Kbps"
+
+def ethernet_display(status):
+    """Display only real eth0 rates from the device; never substitute archive bitrate."""
+    if not isinstance(status,dict):return "—","No fresh Ethernet telemetry."
+    system=status.get("system")
+    net=system.get("ethernet") if isinstance(system,dict) else None
+    if not isinstance(net,dict) or net.get("interface")!="eth0" or net.get("source")!="linux_netdev_bytes":
+        return "—","Ethernet telemetry requires jrcore-edgeAI v0.6.5 or later."
+    if net.get("available") is not True:
+        reason={"warming_up":"Measuring Ethernet traffic…","mock":"Ethernet measurement disabled in mock mode.",
+                "link_down":"Ethernet link is down.","counter_reset_or_gap":"Waiting for a new Ethernet sample."}.get(net.get("reason"),"Ethernet counters unavailable.")
+        return "—",reason
+    tx=net.get("tx_bps");rx=net.get("rx_bps")
+    if any(type(n) not in (int,float) or not math.isfinite(n) or n<0 for n in (tx,rx)):
+        return "—","Invalid Ethernet sample."
+    total=format_bps(tx+rx)
+    return total,(f"jrcore-edgeAI eth0 · total {total}\n"
+                  f"Device TX → LAN: {format_bps(tx)}\nDevice RX ← LAN: {format_bps(rx)}\n"
+                  "TX + RX of the Ethernet interface, including other LAN traffic. Wi-Fi excluded. Approx. 1-second sample.")
 
 @dataclass(frozen=True)
 class Decoded:

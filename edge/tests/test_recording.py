@@ -66,6 +66,20 @@ class RecordingTests(unittest.TestCase):
             with (folder/"part_0001"/"events.jsonl").open() as f:raw=[json.loads(x) for x in f]
             self.assertNotIn("history",raw[0]["data"]["faces"][0]["activity"])
 
+    def test_ethernet_telemetry_csv(self):
+        stop=threading.Event();base=10_000_000_000
+        rows=[item(6,"video",11,1_000_000_000,base,b"\xff\xd8x\xff\xd9"),
+              item(7,"telemetry",1,None,base+1,{"system":{"ethernet":{"rx_bps":250000,"tx_bps":18000000,"total_bps":18250000}}}),
+              item(8,"telemetry",2,None,base+2,{"system":{"ethernet":{"available":False}}})]
+        with tempfile.TemporaryDirectory() as d:
+            folder=record(FakeClient(stop,rows),Path(d),5,stop,lambda s:None,0)
+            with (export_csv(folder)/"telemetry.csv").open() as f:
+                csv_rows=list(csv.DictReader(f))
+            self.assertEqual(len(csv_rows),2)
+            self.assertEqual([csv_rows[0][k] for k in ("ethernet_rx_bps","ethernet_tx_bps","ethernet_total_bps")],
+                             ["250000","18000000","18250000"])
+            self.assertEqual(csv_rows[1]["ethernet_total_bps"],"")
+
     def test_run_mismatch_keeps_partial(self):
         stop=threading.Event();x=item(6,"video",11,100,100,b"\xff\xd8x\xff\xd9")
         bad=item(7,"video",12,200,200,b"\xff\xd8x\xff\xd9");bad[0]["run_id"]="other"

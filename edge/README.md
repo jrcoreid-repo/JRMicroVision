@@ -1,4 +1,14 @@
-# jrcore-edgeAI v0.6.4 — JR-CORE MicroVision
+# jrcore-edgeAI v0.6.5 — JR-CORE MicroVision
+
+## Ethernet traffic (v0.6.5)
+
+Status now includes system.ethernet, computed from eth0 RX/TX byte counter
+deltas and monotonic elapsed time in the existing once-per-second status loop.
+Rates are bits per second, with TX/RX measured from the device perspective.
+The sum includes all traffic on eth0, but excludes wlan0. It is not an exact
+on-wire physical-layer utilization measurement. A missing/down link, counter
+reset, warmup and mock mode yield an unavailable sample, not a fabricated rate.
+The native recorder exports these values to telemetry.csv when available.
 
 ## Camera controls (native desktop v0.1.5)
 

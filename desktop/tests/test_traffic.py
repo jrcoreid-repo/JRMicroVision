@@ -1,5 +1,5 @@
 import unittest
-from network import TrafficActivity,TrafficPulse
+from network import TrafficActivity,TrafficPulse,format_bps,ethernet_display
 from record_session import EdgeClient
 from unittest.mock import MagicMock
 
@@ -26,3 +26,18 @@ class TrafficTests(unittest.TestCase):
         response=conn.getresponse.return_value.__enter__.return_value;response.status=200;response.read.return_value=b"{}"
         self.assertEqual(c.exchange(conn,"GET","/status",100),b"{}")
         self.assertEqual(activity.snapshot()["rx"][0],1)
+
+
+    def test_ethernet_display(self):
+        self.assertEqual(format_bps(0),"0.0 Kbps")
+        self.assertEqual(format_bps(123000),"123.0 Kbps")
+        self.assertEqual(format_bps(18000000),"18.0 Mbps")
+        self.assertEqual(format_bps(float("nan")),"—")
+        self.assertEqual(ethernet_display({"system":{}})[0],"—")
+        net={"interface":"eth0","source":"linux_netdev_bytes","available":True,"rx_bps":250000,"tx_bps":18250000}
+        status={"system":{"ethernet":net}}
+        value,tip=ethernet_display(status)
+        self.assertEqual(value,"18.5 Mbps")
+        self.assertIn("250.0 Kbps",tip);self.assertIn("18.2 Mbps",tip)
+        for bad in (dict(net,available=False,reason="mock"),dict(net,interface="wlan0"),dict(net,rx_bps=-1),dict(net,rx_bps=True)):
+            self.assertEqual(ethernet_display({"system":{"ethernet":bad}})[0],"—")

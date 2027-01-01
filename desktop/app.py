@@ -11,14 +11,14 @@ import time
 EDGE=Path(__file__).resolve().parents[1]/"edge"
 if EDGE.is_dir():sys.path.insert(0,str(EDGE))
 from qt_compat import QtCore as C, QtGui as G, QtWidgets as W, Qt, BINDING, run_app, run_dialog
-from network import PairAttempt, Receiver, ShutdownAttempt, TrafficActivity, TrafficPulse
+from network import PairAttempt, Receiver, ShutdownAttempt, TrafficActivity, TrafficPulse, ethernet_display
 from render import RenderWorker, Layers
 from recording import Recorder, Options, ACTIVE, find_ffmpeg
 from widgets import VideoWidget, FacesWidget, fmt
 from camera_settings import CameraDialog
 import brand
 
-VERSION="0.1.5"
+VERSION="0.1.6"
 
 STYLE="""
 QWidget { font-family: 'Segoe UI', 'DejaVu Sans'; font-size: 13px; color: #182a30; }
@@ -192,7 +192,7 @@ class Window(W.QMainWindow):
         self.last_render_seq=-1;self.last_painted=None;self.frame=None;self.status={};self.cards_at=0.
         self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None
         self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None;self.camera_controls=False;self.camera_dialog=None
-        self.traffic=None;self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")};self.traffic_lamps={};self.traffic_on={}
+        self.traffic=None;self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")};self.traffic_lamps={};self.traffic_on={};self.net_sample_key=None;self.net_sample_at=0.
         self.presented=deque(maxlen=120);self.render_times=deque(maxlen=120);self.closing=False
         self.cpu_clock=(time.monotonic(),time.process_time())
         try:
@@ -211,9 +211,17 @@ class Window(W.QMainWindow):
         bar.setContentsMargins(0,0,0,0);bar.setSpacing(6)
         self.connection=label("DISCONNECTED");bar.addWidget(self.connection)
         for direction in ("tx","rx"):
-            lamp=W.QLabel("● "+direction.upper());lamp.setToolTip(("HTTP request transmitted" if direction=="tx" else "HTTP response received")+" · application traffic only")
-            lamp.setStyleSheet("color:#a4afaf;font-size:10px;font-weight:700;")
+            lamp=W.QLabel(direction.upper());lamp.setAlignment(Qt.AlignCenter);lamp.setFixedSize(27,20)
+            lamp.setAccessibleName(direction.upper()+" activity indicator")
+            lamp.setToolTip(("HTTP request transmitted by desktop" if direction=="tx" else "HTTP response received by desktop")+" · application activity")
+            lamp.setStyleSheet(self.traffic_style(direction,False))
             bar.addWidget(lamp);self.traffic_lamps[direction]=lamp;self.traffic_on[direction]=False
+        self.net_group=W.QWidget();net_layout=W.QVBoxLayout(self.net_group)
+        net_layout.setContentsMargins(3,0,3,0);net_layout.setSpacing(0)
+        net_layout.addWidget(label("NET TRAFFIC","group"))
+        self.net_rate=label("—","metric");self.net_rate.setAccessibleName("Ethernet traffic throughput")
+        self.net_rate.setMinimumWidth(91);net_layout.addWidget(self.net_rate);bar.addWidget(self.net_group)
+        self.set_net_rate("—","No fresh Ethernet telemetry.")
         self.address=W.QLineEdit(url);self.address.setPlaceholderText("jrcore-edgeAI address");self.address.setFixedWidth(205)
         self.pin=W.QLineEdit();self.pin.setEchoMode(W.QLineEdit.Password);self.pin.setMaxLength(6)
         self.pin.setPlaceholderText("6-digit PIN");self.pin.setFixedWidth(104);self.pin.setValidator(G.QRegularExpressionValidator(C.QRegularExpression("[0-9]{6}"),self.pin))
@@ -353,7 +361,7 @@ class Window(W.QMainWindow):
     def disconnect(self):
         if self.renderer:self.renderer.close()
         if self.receiver:self.receiver.close()
-        self.safe_shutdown=False;self.camera_controls=False;self.camera_settings.setEnabled(False);self.power.setEnabled(False);self.traffic=None;self.update_traffic(time.monotonic())
+        self.safe_shutdown=False;self.camera_controls=False;self.camera_settings.setEnabled(False);self.power.setEnabled(False);self.traffic=None;self.update_traffic(time.monotonic());self.net_sample_key=None;self.net_sample_at=0.;self.set_net_rate("—","No fresh Ethernet telemetry.")
         self.client=None;self.receiver=None;self.renderer=None;self.frame=None;self.status={};self.video.set_frame(None);self.faces.update_data(None,{})
         if self.fs_video:self.fs_video.set_frame(None)
         self.face_count.setText("0 detected");self.frame_info.setText("No live frame")
@@ -420,13 +428,31 @@ class Window(W.QMainWindow):
         pkt=frame.decoded.packet;key=(pkt.frame_id,pkt.sensor_ns)
         if key!=self.last_painted:
             self.last_painted=key;self.presented.append(time.monotonic());self.render_times.append(frame.render_ms)
+    @staticmethod
+    def traffic_style(direction,on):
+        if on:
+            fg,bg,border=("#5c3700","#ffd68a","#dda838") if direction=="tx" else ("#ffffff","#168675","#127464")
+        else:fg,bg,border="#7c898c","#eef2f1","#d7e0de"
+        return f"color:{fg};background:{bg};border:1px solid {border};border-radius:4px;font-size:10px;font-weight:700;"
+    def set_net_rate(self,value,tip):
+        if self.net_rate.text()!=value:self.net_rate.setText(value)
+        if self.net_group.toolTip()!=tip:
+            self.net_group.setToolTip(tip);self.net_rate.setToolTip(tip)
+    def update_net_rate(self,s,now):
+        # Received status must be fresh AND reflect a newly sampled server value.
+        if s and 0<=now-s[1]<3:
+            key=s[0].get("sample_monotonic_s")
+            if key!=self.net_sample_key:
+                self.net_sample_key=key;self.net_sample_at=now
+            if key is not None and now-self.net_sample_at<3:
+                self.set_net_rate(*ethernet_display(s[0]));return
+        self.set_net_rate("—","No fresh Ethernet telemetry.")
     def update_traffic(self,now):
         events=self.traffic.snapshot() if self.traffic else {}
         for k,pulse in self.traffic_pulses.items():
             on=pulse.update(events[k],now) if k in events else False
             if on!=self.traffic_on[k]:
-                color=("#db9b25" if k=="tx" else "#159a72") if on else "#a4afaf"
-                self.traffic_lamps[k].setStyleSheet(f"color:{color};font-size:10px;font-weight:700;")
+                self.traffic_lamps[k].setStyleSheet(self.traffic_style(k,on))
                 self.traffic_on[k]=on
     def tick(self):
         now=time.monotonic()
@@ -462,6 +488,7 @@ class Window(W.QMainWindow):
                 else:self.frame_info.setText(h[1] if h else "Connecting…")
             if now-self.last_metrics>=1:
                 self.last_metrics=now;st=self.status.get("stages",{}) or {};sysm=self.status.get("system",{}) or {}
+                self.update_net_rate(s,now)
                 old_t,old_cpu=self.cpu_clock;current_cpu=time.process_time()
                 cpu=100*(current_cpu-old_cpu)/max(.001,now-old_t)/max(1,os.cpu_count() or 1)
                 self.cpu_clock=(now,current_cpu)
