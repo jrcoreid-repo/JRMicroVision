@@ -10,6 +10,7 @@ import struct
 import time
 from shared import encode_json
 from record_protocol import RecordHistory,event_header
+from session_control import Pairing,Lease
 
 
 def cpu_ticks():
@@ -107,22 +108,74 @@ class BoundedHTTP(ThreadingHTTPServer):
         finally: self.limit.release()
 
 
-def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
+def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,record_gate=None,display_status=None):
     cache=Cache()
     history=RecordHistory(cfg.record_buffer_mib*1024*1024) if cfg.recording_enabled else None
+    lease=Lease(record_gate) if history is not None else None
+    pairing=Pairing(cfg.record_pin,cfg.record_token) if lease else None
+    def clear_history():
+        history.events.clear();history.bytes=0;history.sources.clear();history.evicted=0
+    def descriptor():
+        return dict(**history.snapshot(),resolution=[cfg.width,cfg.height],
+            fps=cfg.fps,archive_fps=cfg.archive_fps,quality=cfg.quality,ai=cfg.ai,expression_enabled=cfg.expression_experiment,
+            preview_frame=cache.latest[0] if cache.latest else 0,
+            preview_resolution=[cfg.preview_width,cfg.preview_height],preview_quality=cfg.preview_quality,
+            mesh_max_faces=cfg.mesh_max_faces,detector_preprocess=cfg.detector_preprocess,
+            config={k:getattr(cfg,k) for k in ("fps","ai_fps","ai_pacing","face_grid","face_threshold","pose_threshold",
+                "mesh_preprocess","mesh_presence","mesh_min_px","mesh_margin","mesh_overlap","mesh_workers","main_ring",
+                "expression_fps","expression_min_px","expression_score_mode","motion_fps","motion_threshold","cv_threads","archive_fps","archive_jpeg_backend")},
+            models={k:Path(getattr(cfg,k+"_model")).name for k in ("pose","face","mesh","expression")},
+            version="edge-v0.6.0",mock=cfg.mock,lease_active=lease.active())
     page=Path(__file__).with_name("viewer.html").read_bytes()
     class Handler(BaseHTTPRequestHandler):
+        protocol_version="HTTP/1.1"
         def setup(self):
             super().setup()
             self.connection.settimeout(4)
         def log_message(self,*args): pass
-        def respond(self,code,data=b"",kind="application/octet-stream"):
+        def respond(self,code,data=b"",kind="application/octet-stream",keep=False):
             self.send_response(code)
             self.send_header("Content-Type",kind)
             self.send_header("Cache-Control","no-store")
             self.send_header("Content-Length",str(len(data)))
+            self.send_header("Connection","keep-alive" if keep else "close")
+            self.close_connection=not keep
             self.end_headers()
             if data: self.wfile.write(data)
+        def authorized(self):
+            return history is not None and hmac.compare_digest(self.headers.get("Authorization","").encode(),("Bearer "+cfg.record_token).encode())
+        def do_POST(self):
+            try:
+                if history is None:return self.respond(503,b"recorder disabled","text/plain")
+                if self.path not in ("/pair","/record/start","/record/stop"):return self.respond(404,b"not found","text/plain")
+                if self.path!="/pair" and not self.authorized():return self.respond(401,b"pairing required","text/plain")
+                if self.headers.get("Content-Type","").split(";")[0]!="application/json":return self.respond(415,b"JSON required","text/plain")
+                try:
+                    n=int(self.headers.get("Content-Length","0"))
+                    if not 0<n<=4096:raise ValueError("bad request size")
+                    obj=json.loads(self.rfile.read(n))
+                    if not isinstance(obj,dict):raise ValueError("object required")
+                except (ValueError,TypeError):return self.respond(400,b"invalid JSON","text/plain")
+                if self.path=="/pair":
+                    code,key=pairing.attempt(obj.get("pin"))
+                    if key is not None:return self.respond(200,encode_json({"token":key}),"application/json")
+                    return self.respond(code,b"Invalid PIN or retry later","text/plain")
+                with cache.cv:
+                    if self.path=="/record/start":
+                        key=lease.begin()
+                        if key:
+                            clear_history()
+                            cache.archive=None
+                            data=encode_json(dict(**descriptor(),lease=key))
+                        else:data=None
+                    else:
+                        if lease.renew(obj.get("lease")):
+                            lease.finish();clear_history();cache.archive=None
+                            data=b"{}"
+                        else:data=None
+                    cache.cv.notify_all()
+                return self.respond(200,data,"application/json") if data is not None else self.respond(409,b"recorder lease unavailable","text/plain")
+            except (BrokenPipeError,ConnectionResetError,TimeoutError):pass
         def do_GET(self):
             try: self.route()
             except (BrokenPipeError,ConnectionResetError,TimeoutError): pass
@@ -134,18 +187,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
                 if not hmac.compare_digest(token.encode(),("Bearer "+cfg.record_token).encode()):
                     return self.respond(401,b"recorder token required","text/plain")
                 if uri.path=="/record/info":
-                    with cache.cv:
-                        data=encode_json(dict(**history.snapshot(),resolution=[cfg.width,cfg.height],
-                            fps=cfg.fps,quality=cfg.quality,ai=cfg.ai,expression_enabled=cfg.expression_experiment,
-                            preview_frame=cache.latest[0] if cache.latest else 0,
-                            preview_resolution=[cfg.preview_width,cfg.preview_height],preview_quality=cfg.preview_quality,
-                            mesh_max_faces=cfg.mesh_max_faces,detector_preprocess=cfg.detector_preprocess,
-                            config={k:getattr(cfg,k) for k in ("fps","ai_fps","ai_pacing","face_grid",
-                                "face_threshold","pose_threshold","mesh_preprocess","mesh_presence","mesh_min_px",
-                                "mesh_margin","mesh_overlap","mesh_workers","main_ring","expression_fps",
-                                "expression_min_px","expression_score_mode","motion_fps","motion_threshold","cv_threads")},
-                            models={k:Path(getattr(cfg,k+"_model")).name for k in ("pose","face","mesh","expression")},
-                            version="edge-v0.5.1",mock=cfg.mock))
+                    with cache.cv:data=encode_json(descriptor())
                     return self.respond(200,data,"application/json")
                 if uri.path=="/record/next":
                     query=parse_qs(uri.query)
@@ -153,26 +195,36 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
                     except ValueError: return self.respond(400,b"bad cursor","text/plain")
                     if cursor<0 or query.get("run",[""])[0]!=history.run_id:
                         return self.respond(409,b"recorder run/cursor mismatch","text/plain")
+                    key=query.get("lease",[""])[0]
                     with cache.cv:
+                        valid=lease.renew(key)
                         future=cursor>history.latest
                         deadline=time.monotonic()+1
                         event=history.after(cursor)
-                        while not future and not event and not stop.is_set() and time.monotonic()<deadline:
+                        while valid and not future and not event and not stop.is_set() and time.monotonic()<deadline:
                             cache.cv.wait(max(0,deadline-time.monotonic()))
+                            valid=lease.renew(key)
                             event=history.after(cursor)
+                    if not valid:return self.respond(409,b"recorder lease expired","text/plain")
                     if future: return self.respond(409,b"cursor ahead","text/plain")
-                    if event is None: return self.respond(204)
+                    if event is None: return self.respond(204,keep=True)
                     hdr,payload=event
                     prefix=event_header(hdr)
                     self.send_response(200)
                     self.send_header("Content-Type","application/octet-stream")
                     self.send_header("Cache-Control","no-store")
                     self.send_header("Content-Length",str(len(prefix)+len(payload)))
+                    self.send_header("Connection","keep-alive")
+                    self.close_connection=False
                     self.end_headers()
                     self.wfile.write(prefix);self.wfile.write(payload)
                     return
                 if uri.path!="/archive": return self.respond(404,b"not found","text/plain")
             if uri.path=="/": return self.respond(200,page,"text/html; charset=utf-8")
+            if history is not None and uri.path in ("/frame","/status","/motion","/analysis") and not self.authorized():
+                # Allow local Pi diagnostics only, never remote live data without pairing.
+                if self.client_address[0] not in (cfg.host,"127.0.0.1"):
+                    return self.respond(401,b"pair laptop first","text/plain")
             if uri.path=="/status":
                 with cache.cv: data=encode_json(cache.status)
                 return self.respond(200,data,"application/json")
@@ -206,13 +258,19 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
     thread.start()
     last=[0]*4; last_status=0.; last_stats={}; previous_cpu=cpu_ticks()
     cpu_history=deque(maxlen=30)
-    expr_latest=None;expr_last=0;status_seq=0
+    expr_latest=None;expr_last=0;status_seq=0;display_seq=0
     stage_history=deque(maxlen=31)
     try:
         while not stop.is_set():
             start=time.monotonic()
-            items=[s.get(before) for s,before in zip((preview,archive,results,motion),last)]
             with cache.cv:
+                active=lease.active() if lease else False
+                if lease and not active and history.events:
+                    clear_history();cache.archive=None
+            items=[s.get(before) if i!=1 or lease is None or active else None
+                   for i,(s,before) in enumerate(zip((preview,archive,results,motion),last))]
+            with cache.cv:
+                active=lease.active() if lease else False
                 for i,item in enumerate(items):
                     if item:
                         last[i]=item[0]
@@ -220,13 +278,13 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
                         elif i==1: cache.archive=item
                         elif i==2: cache.add_result(item)
                         else: cache.motion=json.loads(item[2])
-                        if history is not None:
+                        if active:
                             history.publish(("preview","video","analysis","motion")[i],item[0],item[1],item[2])
                 if history is not None and expression is not None:
                     expr=expression.get(expr_last)
                     if expr is not None:
                         expr_last=expr[0];expr_latest=json.loads(expr[2])
-                        history.publish("expression",expr[0],expr[1],expr[2])
+                        if active:history.publish("expression",expr[0],expr[1],expr[2])
                         cache.cv.notify_all()
                 if any(items): cache.cv.notify_all()
             health.update(elapsed=time.monotonic()-start)
@@ -255,11 +313,11 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
                     system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
                     system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.5.1",recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
+                    cache.status=dict(version="edge-v0.6.0",recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive and (lease is None or lease.active()),archive_fps=cfg.archive_fps,archive_backend=cfg.archive_jpeg_backend,recording_active=lease.active() if lease else False,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
                         stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
                         analysis=cache.analysis_summary)
-                    if history is not None:
+                    if lease is not None and lease.active():
                         status_seq+=1
                         # Keep model samples in their own event stream, no repeated score snapshots.
                         record_status=dict(cache.status)
@@ -268,6 +326,13 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None):
                         record_status["record_buffer"]=history.snapshot()
                         history.publish("telemetry",status_seq,None,encode_json(record_status))
                         cache.cv.notify_all()
+                if display_status is not None:
+                    display_seq+=1
+                    compact=dict(recording=cache.status["recording_active"],temp=system.get("temperature_c"),
+                         cpu=system.get("cpu_avg_30_samples"),capture=snap["capture"].get("fps"),
+                         ai=snap.get("hailo",{}).get("fps"),archive=snap.get("jpeg4k",{}).get("fps"),
+                         ram=system.get("ram_used_mib"),throttled=None)
+                    display_status.put(display_seq,time.monotonic_ns(),encode_json(compact))
                 last_status=now; last_stats=snap
             stop.wait(.005)
     finally:
