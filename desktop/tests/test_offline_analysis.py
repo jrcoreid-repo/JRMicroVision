@@ -44,10 +44,17 @@ class OfflineTests(unittest.TestCase):
             (part/"audio.json").write_text(json.dumps({"clock":"camera_sensor_ns","start_sensor_ns":1_050_000_000}))
             self.assertEqual(inspect_project(session)[2:],(2,1))
             self.assertIn("adelay=50:all=1", " ".join(render_audio_args(part,"frames.csv",10)))
+            old=session/"analysis_results"/"report";old.mkdir(parents=True)
+            (old/"summary.json").write_text(json.dumps({"session_id":"legacy"}))
+            (old/"index.html").write_text("Legacy report")
             job=AnalysisJob(session,False);job.thread.join(20)
             self.assertEqual(job.snapshot()["state"],"complete",job.snapshot())
             report=session/"analysis_results"/"report"
             self.assertTrue((report/"index.html").is_file())
+            self.assertEqual((report.parent/"report_previous_001"/"index.html").read_text(),"Legacy report")
+            self.assertEqual(json.loads((report/"summary.json").read_text())["report_schema"],2)
+            self.assertTrue((report/"classroom_minutes.csv").is_file())
+            self.assertTrue((report/"audio_levels.csv").is_file())
             self.assertTrue((report/"charts"/"track_0001_expression.svg").is_file())
             self.assertEqual(json.loads((report/"summary.json").read_text())["temporary_track_ids"],1)
             if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):return
