@@ -64,19 +64,38 @@ def capture(cfg, stop, main, low, stats):
             camera.stop()
 
 
-def encode(cfg, stop, source, target, stats, preview=False):
+def i420_planes(payload,w,h):
+    flat=np.frombuffer(payload,np.uint8)
+    n=w*h;q=n//4
+    if flat.size!=n+2*q:raise ValueError("Invalid I420 size")
+    return flat[:n].reshape(h,w),flat[n:n+q].reshape(h//2,w//2),flat[n+q:].reshape(h//2,w//2)
+
+def encode(cfg, stop, source, target, stats, preview=False, gate=None):
     w,h = (cfg.preview_width,cfg.preview_height) if preview else (cfg.width,cfg.height)
     quality = cfg.preview_quality if preview else cfg.quality
-    cv2 = None if cfg.mock else configure_opencv(cfg.cv_threads)
-    last = 0
+    direct=None
+    if not cfg.mock and not preview and cfg.archive_jpeg_backend=="yuv":
+        import simplejpeg
+        direct=simplejpeg.encode_jpeg_yuv_planes
+    cv2 = None if cfg.mock or direct else configure_opencv(cfg.cv_threads)
+    last = 0;next_due=0.;first=True
+    fps=cfg.fps if preview else cfg.archive_fps
     while not stop.is_set():
+        if gate is not None and not gate.is_set():
+            stats.touch();first=True;next_due=0.
+            stop.wait(.05);continue
+        now=time.monotonic()
+        if not preview and fps<cfg.fps and now<next_due:
+            stats.touch();stop.wait(min(.02,next_due-now));continue
         frame = source.get(last)
         if frame is None:
             stop.wait(.005)
             continue
         seq,ts,payload = frame
         start = time.monotonic()
-        if cv2 is None:
+        if direct is not None:
+            jpeg=direct(*i420_planes(payload,w,h),quality=quality)
+        elif cv2 is None:
             from PIL import Image
             out = io.BytesIO()
             Image.frombytes("L",(w,h),payload[:w*h]).save(out,"JPEG",quality=quality)
@@ -89,9 +108,12 @@ def encode(cfg, stop, source, target, stats, preview=False):
             if not ok:
                 raise RuntimeError("JPEG encode failed")
             jpeg = encoded.tobytes()
+        if gate is not None and not gate.is_set():continue
         target.put(seq,ts,jpeg)
-        stats.update(skipped=max(0,seq-last-1),elapsed=time.monotonic()-start,size=len(jpeg))
-        last=seq
+        stats.update(skipped=0 if first else max(0,seq-last-1),elapsed=time.monotonic()-start,size=len(jpeg))
+        first=False;last=seq
+        if not preview and fps<cfg.fps:
+            next_due=max(next_due+1/fps,start) if next_due else start+1/fps
 
 
 def motion(cfg,stop,source,target,stats):

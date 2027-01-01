@@ -53,6 +53,11 @@ def arguments():
     p.add_argument("--expression-min-px",type=int,default=96)
     p.add_argument("--expression-score-mode",choices=["auto","logits","probabilities"],default="auto")
     p.add_argument("--recording-enabled",action="store_true",help="Opt-in transient archive history for an authorized laptop recorder")
+    p.add_argument("--archive-fps",type=float,default=None,help="Archive 4K rate cap (recording default 10, legacy default camera FPS)")
+    p.add_argument("--archive-jpeg-backend",choices=["opencv","yuv"],default="opencv",help="Experimental direct I420 JPEG (requires simplejpeg; verify colors)")
+    p.add_argument("--oled",choices=["off","mock","ssd1306","sh1106"],default="off")
+    p.add_argument("--oled-bus",type=int,default=1)
+    p.add_argument("--oled-address",type=lambda s:int(s,0),default=0x3c)
     p.add_argument("--record-buffer-mib",type=int,default=128,help="Recorder history byte budget, 16-256 MiB")
     p.add_argument("--no-archive",action="store_true",help="Skip 4K JPEG encoding (still acquire 4K for face crops)")
     p.add_argument("--pose-threshold",type=float,default=.35)
@@ -62,6 +67,7 @@ def arguments():
     p.add_argument("--mock",action="store_true",help="Synthetic camera; no Hailo")
     p.add_argument("--duration",type=float,default=0,help="Stop after N seconds; 0 means unlimited")
     a=p.parse_args()
+    if a.archive_fps is None:a.archive_fps=min(10,a.fps) if a.recording_enabled else a.fps
     if not (32<=a.preview_width<=a.width<=3840 and 18<=a.preview_height<=a.height<=2160
             and a.width%2==a.height%2==a.preview_width%2==a.preview_height%2==0
             and a.width*a.preview_height==a.height*a.preview_width
@@ -74,18 +80,22 @@ def arguments():
             and (a.face_grid==1 or a.ai=="mesh")
             and 16<=a.mesh_min_px<=512 and 1<=a.mesh_margin<=2 and 2<=a.main_ring<=8
             and 0<a.expression_fps<=10 and 48<=a.expression_min_px<=512
-            and 16<=a.record_buffer_mib<=256
+            and 16<=a.record_buffer_mib<=256 and 0<a.archive_fps<=a.fps
+            and 0<=a.oled_bus<=32 and 0x08<=a.oled_address<=0x77
             and (not a.recording_enabled or not a.no_archive)
             and (not a.expression_experiment or (a.ai=="mesh" and (a.no_archive or a.recording_enabled) and not a.mock))
             and not (a.mock and a.ai!="off")):
         p.error("Invalid dimensions/aspect, frame rate, quality, thread or model settings")
     a.record_token=secrets.token_urlsafe(24) if a.recording_enabled else None
+    a.record_pin=f"{secrets.randbelow(1_000_000):06d}" if a.recording_enabled else None
     return a
 
 
 def run(cfg):
     ctx=mp.get_context("spawn")
     stop=ctx.Event()
+    record_gate=ctx.Event() if cfg.recording_enabled else None
+    display_status=Slot(ctx,16*1024) if cfg.oled!="off" else None
     main=(FrameRing(ctx,cfg.width*cfg.height*3//2,cfg.main_ring) if cfg.ai=="mesh"
           else Slot(ctx,cfg.width*cfg.height*3//2))
     low=Slot(ctx,cfg.preview_width*cfg.preview_height*3//2)
@@ -96,6 +106,7 @@ def run(cfg):
     expression=Slot(ctx,256*1024) if cfg.expression_experiment else None
     names=["capture","preview","motion","network"]
     if not cfg.no_archive: names.append("jpeg4k")
+    if display_status is not None:names.append("oled")
     if cfg.ai!="off": names.append("hailo")
     if expression is not None: names.append("expression")
     stats={name:Stats(ctx) for name in names}
@@ -104,10 +115,13 @@ def run(cfg):
         ("preview",encode,(cfg,stop,low,preview,stats["preview"],True)),
         ("motion",motion,(cfg,stop,low,heat,stats["motion"])),
     ]
-    if not cfg.no_archive: jobs.append(("jpeg4k",encode,(cfg,stop,main,archive,stats["jpeg4k"])))
+    if not cfg.no_archive: jobs.append(("jpeg4k",encode,(cfg,stop,main,archive,stats["jpeg4k"],False,record_gate)))
     if cfg.ai!="off": jobs.append(("hailo",inference,(cfg,stop,low,predictions,stats["hailo"],main)))
     if expression is not None: jobs.append(("expression",expression_worker,(cfg,stop,main,predictions,expression,stats["expression"])))
-    jobs.append(("network",serve,(cfg,stop,preview,archive,predictions,heat,stats,stats["network"],expression)))
+    jobs.append(("network",serve,(cfg,stop,preview,archive,predictions,heat,stats,stats["network"],expression,record_gate,display_status)))
+    if display_status is not None:
+        from oled_worker import oled_worker
+        jobs.append(("oled",oled_worker,(cfg,stop,display_status,stats["oled"])))
     processes=[]
     # Let the parent coordinate shutdown, without interrupting children holding locks.
     def shutdown(*_): stop.set()
@@ -121,7 +135,7 @@ def run(cfg):
             process.start(); processes.append(process)
         print(f"JR MicroVision Edge | http://{cfg.host}:{cfg.port} | AI={cfg.ai} | mock={cfg.mock}",flush=True)
         if cfg.recording_enabled:
-            print("Recorder access token (enter on laptop): "+cfg.record_token,flush=True)
+            print("MicroVision pairing PIN: "+cfg.record_pin,flush=True)
         while not stop.wait(.25):
             for process in processes:
                 if process.exitcode is not None:

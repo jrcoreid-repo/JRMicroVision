@@ -160,11 +160,19 @@ def draw_overlay(image,data):
             if valid(pt,not dense):
                 x,y=xy(pt);draw.point((x,y),fill="#d7f5ee" if dense else amber)
 
+def find_ffmpeg():
+    path=shutil.which("ffmpeg")
+    if path:return path
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except (ImportError,RuntimeError,OSError):return None
+
 def render_session(session,source="full"):
     # Keep original camera time as VFR PTS (ms) using local streaming MJPEG,
     # then transcode only the rendered video to H.264.
     from PIL import Image
-    ffmpeg=shutil.which("ffmpeg")
+    ffmpeg=find_ffmpeg()
     if not ffmpeg:raise RuntimeError("FFmpeg not found on PATH; install FFmpeg before MP4 render")
     session=Path(session);m=read_manifest(session);info=m["source"]
     if source not in ("full","preview"):raise ValueError("Unknown render source")
