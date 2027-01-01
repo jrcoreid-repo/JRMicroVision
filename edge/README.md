@@ -350,6 +350,70 @@ Development: 30 tests passed, four real OpenCV tests skipped (no cv2 in
 development environment). Model execution and latency must be evaluated
 on actual Pi; no camera/Hailo test here.
 
+### Edge v0.4.0 — lightweight MicroVision workbench
+
+This release is a viewer-only update over the v0.3.4 engine. The known
+v0.3.4 60-second exploratory run achieved 15.00 capture/preview Hz,
+14.85 AI Hz and nine skipped AI frames with a changing face count (not
+a controlled constant-two-person benchmark). No camera, model, worker,
+shared-memory, Hailo scheduler, motion measurement or recording code is
+changed. The HTTP status version is bumped to v0.4.0.
+
+The camera is the primary surface. Overlay styling is adapted from the
+repository's original RunPod scientific HUD: slim pose paths and joints,
+body and face corner brackets, dense facial points with subtle eye/lip
+contours on larger faces. Colors indicate geometry type, not identity,
+emotion or confidence. There are no persistent subject IDs yet.
+
+- Native-resolution two-canvas viewer: the JPEG is drawn once and its
+  ImageBitmap closed immediately; the overlay is separately clearable.
+  Canvas backing buffers are resized only if the decoded resolution
+  changes. No external CSS/JS libraries, WebGL shader, per-frame DOM
+  rebuild or extra video re-encoding. Pose paths/joints are batched.
+- Pose, Face, Mesh and Motion can be individually toggled. The overlay
+  never uses metadata that does not match both the frame ID and sensor
+  timestamp. Stale/disconnected frame geometry is cleared.
+- Motion is opt-in; only when enabled does the browser request /motion
+  at approximately 5 Hz. A reusable low-resolution heat canvas converts
+  the already measured grid into a smoothly interpolated display.
+  Its fixed visual range is 0–40%+ changed luma pixels. This is display
+  interpolation, not extra spatial resolution or an emotion estimate.
+  Heatmaps are shown only for recent, non-future motion samples (up to
+  12 frame IDs apart), so they are not necessarily exact-frame maps.
+- The status strip uses sustained stage rates where available. Detailed
+  tables, CPU cores, mesh counters and telemetry JSON remain available
+  under Diagnostics and are built only when open. Polling pauses while
+  the tab is hidden (after any outstanding request completes).
+- Fullscreen keeps the overlay controls accessible. No laptop software
+  installation, recording, identity tracking or emotion labeling added.
+
+Run the same v0.3.4 benchmark settings:
+
+```bash
+cd ~/JRMicroVision-edge/edge
+python3 main.py --ai mesh --no-archive --mesh-overlap --mesh-workers 2 --cv-threads 1 --detector-preprocess yuv
+# In a second SSH terminal, if desired:
+python3 bench_engine.py --seconds 60
+```
+
+Open the same LAN viewer address. Use Diagnostics for the old engineering
+tables. Compare actual browser responsiveness and Pi telemetry with the
+old version under the same scene and client load; compositing is not
+guaranteed faster on every browser. Pi RAM headroom alone does not
+increase rendering or inference throughput, and full-resolution video
+remains unmodified on the Pi.
+
+Development checks: 30 Python tests passed (four OpenCV-dependent tests
+skipped); Node tests validate packet identity, buffer resize gating,
+overlay toggles, motion freshness and disconnect handling; mock HTTP
+serves a live JPEG with the new page. A full desktop-browser layout and
+Pi/Windows performance trial are still required.
+
+```bash
+# Optional developer-only JS checks; no Node required on Pi for runtime.
+node tests/test_viewer.cjs
+```
+
 ### Phase 3 — laptop archive
 
 Copy only `edge/record_client.py` to a Windows laptop with Python 3 or clone the repository there. No pip dependencies for this client.
