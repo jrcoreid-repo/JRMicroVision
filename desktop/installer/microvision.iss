@@ -1,5 +1,5 @@
 #define AppName "JR-CORE MicroVision"
-#define AppVersion "0.1.9"
+#define AppVersion "0.1.10"
 #define AppPublisher "JR-CORE Laboratory"
 
 [Setup]
@@ -24,10 +24,10 @@ SetupIconFile=..\.venv-build\microvision.ico
 UninstallDisplayIcon={app}\JRMicroVision.exe
 InfoAfterFile=thank_you.txt
 OutputDir=..\installer-dist
-OutputBaseFilename=JR-CORE-MicroVision-0.1.9-beta-Windows-x64-Setup
+OutputBaseFilename=JR-CORE-MicroVision-0.1.10-beta-Windows-x64-Setup
 Compression=lzma2
 SolidCompression=yes
-VersionInfoVersion=0.1.9.0
+VersionInfoVersion=0.1.10.0
 VersionInfoCompany=JR-CORE Laboratory
 VersionInfoDescription=JR-CORE MicroVision Windows Installer
 VersionInfoCopyright=Copyright (C) 2027 JR-CORE Laboratory
