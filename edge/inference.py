@@ -10,6 +10,7 @@ from workers import configure_opencv
 from mesh import square_roi, copy_yuv_crops, preprocess_crop, decode_mesh, stage_factor
 from detector import letterbox_i420, tile_regions, copy_tiles, restore_tile
 from activity import FaceTracker
+from head_pose import HeadPoseEstimator
 
 POSE = "/usr/share/hailo-models/yolov8s_pose_h8.hef"
 FACE = "/usr/share/hailo-models/scrfd_2.5g_h8l.hef"
@@ -375,6 +376,8 @@ def inference(cfg,stop,source,target,stats,main=None):
                   thread_name_prefix="mesh-cpu")) if mesh is not None and cfg.mesh_overlap else None)
         profile=Profiler()
         tracker=FaceTracker(cfg.width,cfg.height) if face is not None else None
+        head=(HeadPoseEstimator(cv2,cfg.width,cfg.height,getattr(cfg,"head_pose_hfov",70.),getattr(cfg,"head_pose_calibration",None))
+              if mesh is not None and not getattr(cfg,"no_head_pose",False) else None)
         last=0
         next_time=0.
         while not stop.is_set():
@@ -398,6 +401,10 @@ def inference(cfg,stop,source,target,stats,main=None):
                 t=time.monotonic()
                 tracker.update(faces,ts)
                 timings["face_activity"]=(time.monotonic()-t)*1000
+            if head is not None:
+                t=time.monotonic()
+                for f in faces:f["head_pose"]=head.estimate(f,seq,ts)
+                timings["head_pose"]=(time.monotonic()-t)*1000
             timings["total"]=(time.monotonic()-start)*1000
             summary=profile.update(timings)
             meta=encode_json(dict(frame_id=seq,sensor_ns=ts,poses=poses,faces=faces,
