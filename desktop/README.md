@@ -1,9 +1,50 @@
-# JR-CORE MicroVision Desktop v0.1.10
+# JR-CORE MicroVision Desktop v0.2.0-dev
 
 Native Qt operator console for the Raspberry Pi / Hailo jrcore-edgeAI v0.6.x protocol.
 Compact workspace update to the experimental native desktop, not a finished Windows release.
 No WebView2, Chromium, browser tabs, local web server, or AI model execution
 on the laptop. The existing browser dashboard remains available for debugging.
+
+## Development: independent Analysis & Render
+
+This source-only branch intentionally does not build or publish an installer.
+Run `python desktop/app.py` from the repository with desktop requirements
+installed. It remains compatible with existing jrcore-edgeAI v0.6.x devices.
+
+- Start recording saves the original segmented 4K MJPEG video, event and
+  frame indexes, complete CSV exports and optional separately consented face
+  crops. Stop no longer renders or calls a video encoder. CSV and photo
+  export still scan recorded metadata and selected source frames; their
+  duration depends on session length, face count and disk speed.
+- **Analysis & Render** is available even when disconnected. Open the
+  completed folder containing session.json, choose report-only or report
+  plus annotated MP4, and start. An independent worker uses local files;
+  new recording is blocked while this dialog runs. Disconnect the device
+  first for the lowest laptop load. Correctly timestamped observations are
+  joined to source frames; frames without a matching observation stay clean.
+- Results are saved beneath `analysis_results/report/index.html` (offline
+  HTML with separate SVG charts, JSON summary, and per-track summary CSV)
+  and `analysis_results/rendered/part_XXXX/rendered_1080p.mp4`. View report
+  on demand; no local server is required. Original video, source CSV and
+  face crops remain intact. Plots summarize saved samples, not emotions or
+  student evaluation. Missing observations are kept missing. Existing
+  report and completed MP4s are reused; Stop after current segment keeps
+  finished outputs. For a fresh analysis or audio changes, rename the
+  analysis_results folder before reopening. If an export fails, preserve
+  or rename its .partial/work outputs before retrying.
+- Audio ingestion is not yet enabled on the device. The Windows offline
+  renderer accepts optional `part_XXXX/audio.wav` (PCM WAV) alongside
+  `part_XXXX/audio.json` containing
+  `{"clock":"camera_sensor_ns","start_sensor_ns":1234567890}`. The
+  timestamp is the first PCM sample in the same camera sensor clock as the
+  frame index, not wall-clock time or packet arrival. The renderer trims or
+  delays audio to align the first video frame and pads/trims to the video
+  span; source WAV is not modified. Without a sidecar the segment is
+  silent. A missing/invalid half-pair fails clearly rather than guessing.
+  No automatic recording, microphone access or real microphone sync is
+  claimed yet. Future edge audio transport must preserve timestamps,
+  explicit audio consent, bounded buffers, segment boundaries, gaps and
+  clock drift; integration needs hardware validation.
 
 ## Windows v0.1.10 hotfix
 
