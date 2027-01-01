@@ -139,6 +139,21 @@ By default the archive goes to the user's JRMicroVision_Records directory.
 --oled off (default), mock (terminal), ssd1306 or sh1106. Independent
 process, one update per second; status, PIN, LAN IP, camera/AI FPS and CPU
 temperature, session activity. Assumes a 128x64 I2C display, bus 1, 0x3c.
+OLED UI prototype: JR-CORE 1-bit bitmap logo, six-digit segmented PIN,
+rotating system and actual eth0 TX/RX rate screens; REC status when the
+recording lease is active; separate initializing, stale and engine-stopped
+screens. LAN UP describes the Ethernet link, not an authenticated desktop.
+The sample sheet can be generated off-device using Pillow:
+
+```bash
+python3 preview_oled.py --out oled_ui_preview.png
+```
+
+No additional I2C writes when the framebuffer is unchanged. The hardware
+worker still runs separately, at one-second intervals. Mock console output
+does not require the hardware libraries. The actual OLED has not yet been
+hardware-validated.
+
 Hardware driver requires luma.oled and Pillow; do not enable hardware until
 the actual display type, wiring, voltage and I2C bus are verified. --oled-bus
 and --oled-address are configurable. A display initialization failure should
