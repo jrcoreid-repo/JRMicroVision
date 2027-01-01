@@ -1,0 +1,33 @@
+import hashlib
+import time
+import unittest
+from pathlib import Path
+from qt_compat import Qt,QtWidgets
+from app import Window
+import brand
+
+class LayoutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app=QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    def settle(self):
+        for _ in range(10):
+            self.app.processEvents()
+            time.sleep(.008)
+    def test_responsive_workspace_and_logo(self):
+        w=Window("http://10.77.0.2:8000",Path.home())
+        w.timer.stop();w.resize(1920,997);w.show();self.settle()
+        self.assertEqual(w.splitter.orientation(),Qt.Horizontal)
+        self.assertGreaterEqual(w.video.width(),1100)
+        self.assertGreaterEqual(w.face_scroll.width(),300)
+        self.assertEqual(w.header_mode,0)
+        self.assertFalse(w.windowIcon().isNull())
+        self.assertFalse(w.logo.pixmap().isNull())
+        w.resize(820,580);self.settle()
+        self.assertEqual(w.splitter.orientation(),Qt.Vertical)
+        self.assertEqual(w.header_mode,1)
+        self.assertGreaterEqual(w.video.height(),140)
+        self.assertGreaterEqual(w.face_scroll.height(),90)
+        w.toggle_fullscreen();self.settle()
+        self.assertEqual(w.fs_video.size(),w.fs_dialog.size())
+        w.fs_dialog.close();self.settle();w.close()
