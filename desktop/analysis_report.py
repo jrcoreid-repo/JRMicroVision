@@ -5,7 +5,8 @@ import json
 import math
 from pathlib import Path
 from collections import defaultdict
-from export_session import LABELS, COLORS, ACTIVITY, audio_info, read_manifest, parts
+from export_session import LABELS, COLORS, ACTIVITY, read_manifest, parts
+from classroom_timeline import Timeline
 
 PALETTE=("#168675","#4776b5","#d79c32","#b5637d","#7355ac","#557d91","#db6757")
 def esc(x):return html.escape(str(x),quote=True)
@@ -71,7 +72,14 @@ def chart(path,title,series,keys,unit,colors=PALETTE):
 def generate_report(session,result_root,progress=None):
     session=Path(session);root=Path(result_root);manifest=read_manifest(session)
     data=session/"data";dest=root/"report";temp=root/"report.partial"
-    if dest.is_dir():return dest/"index.html"
+    if dest.is_dir():
+        # Upgrade old reports without recreating raw files or existing MP4s.
+        # A valid current report remains cached. An invalid directory is not overwritten.
+        with (dest/"summary.json").open(encoding="utf-8") as f:previous=json.load(f)
+        version=previous.get("report_schema",1)
+        if not (dest/"index.html").is_file() or type(version) is not int or version<1:
+            raise ValueError("Existing report is invalid; preserve or rename it before retry")
+        if version>=2:return dest/"index.html"
     if temp.exists():raise ValueError("Partial report exists; preserve or rename report.partial before retry")
     temp.mkdir(parents=True);charts=temp/"charts";charts.mkdir()
     def say(x):
@@ -84,21 +92,25 @@ def generate_report(session,result_root,progress=None):
         start=ts if start is None else min(start,ts);end=ts if end is None else max(end,ts);frames+=1
     duration=max(0,(end-start)/1e9) if start is not None else 0
     step=max(1,math.ceil(duration/360))
+    timeline=Timeline(start,end,manifest.get('source',{}).get('archive_fps') or manifest.get('source',{}).get('fps') or 15)
     obs=Series(start,step);motion=Series(start,step);hardware=Series(None,step);stages=Series(None,step);latency=Series(start,step)
     tracks={};summary=defaultdict(lambda:{"face_samples":0,"activity_samples":0,"expression_samples":0})
     def track(k):
         if k not in tracks:tracks[k]=(Series(start,step),Series(start,step))
         return tracks[k]
     for r in rows(data/"observations.csv"):
+        timeline.observation(r)
         obs.add(timestamp(r.get("sensor_ns")),{"Faces":r.get("face_count"),"Poses":r.get("pose_count"),"Mesh":r.get("mesh_accepted")})
     for r in rows(data/"faces.csv"):
         if r.get("track_id"):summary[r["track_id"]]["face_samples"]+=1
     for r in rows(data/"facial_motion.csv"):
+        timeline.activity(r)
         k=r.get("track_id")
         if k:
             summary[k]["activity_samples"]+=1
             track(k)[0].add(timestamp(r.get("sensor_ns")),dict(zip(("Motion","Eye opening","Mouth opening"),[r.get(a) for a in ACTIVITY])))
     for r in rows(data/"expression_scores.csv"):
+        timeline.expression(r)
         k=r.get("track_id")
         if k:
             summary[k]["expression_samples"]+=1
@@ -123,8 +135,9 @@ def generate_report(session,result_root,progress=None):
             for r in csv.DictReader(f):
                 v=number(r.get("changed_fraction"))
                 motion.add(timestamp(r.get("sensor_ns")),{"Changed pixels":None if v is None else v*100})
-                for i,g in enumerate(grid):
-                    value=number(r.get(f"cell_{i//32}_{i%32}"))
+                values=[number(r.get(f"cell_{i//32}_{i%32}")) for i in range(len(grid))]
+                timeline.movement(r,values)
+                for g,value in zip(grid,values):
                     if value is not None:g[0]+=value;g[1]+=1
     say("Generating charts and track summaries")
     blocks=[]
@@ -162,22 +175,30 @@ def generate_report(session,result_root,progress=None):
             tracks_html.append(f'<details><summary>Track {esc(k)} · {s["face_samples"]:,} face observations</summary><div class="grid">'+
                 make(f"track_{i:04d}_activity",f"Track {k} · facial geometry",a,["Motion","Eye opening","Mouth opening"],"mixed % / %/s")+
                 make(f"track_{i:04d}_expression",f"Track {k} · experimental scores",b,list(LABELS),"model score",COLORS)+"</div></details>")
-    audio=[]
-    for p in parts(session,manifest):
-        a=audio_info(p)
-        if a:audio.append(dict(part=p.name,**a))
-    stats=dict(session_id=manifest.get("session_id"),source_frames=frames,source_span_s=duration,
+    say("Preparing minute heatmaps and audio timeline")
+    minute_stats,minute_html=timeline.finish(session,manifest,temp,progress)
+    audio=minute_stats["audio_segments"]
+    stats=dict(report_schema=2,session_id=manifest.get("session_id"),source_frames=frames,source_span_s=duration,
                chart_bin_s=step,segments=len(manifest["parts"]),temporary_track_ids=len(summary),
-               missing_history_events=manifest.get("history_missing",0),audio_segments=audio)
+               missing_history_events=manifest.get("history_missing",0),**minute_stats)
     (temp/"summary.json").write_text(json.dumps(stats,indent=2),encoding="utf-8")
     source_links="".join(f'<li><a href="../../{esc(p.name)}/clean_4k.mkv">{esc(p.name)} · original video</a></li>' for p in parts(session,manifest) if (p/"clean_4k.mkv").is_file())
     page=f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MicroVision session report</title>
-<style>body{{font:14px/1.5 'Segoe UI',Arial,sans-serif;color:#182a30;background:#f4f7f6;max-width:1320px;margin:auto;padding:28px}}h1,h2{{margin:.5em 0}}a{{color:#168675}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:12px}}img{{width:100%;display:block}}.stats{{display:flex;flex-wrap:wrap;gap:12px}}.stats div,details{{background:white;border:1px solid #dbe3e2;border-radius:10px;padding:14px;margin:6px 0}}.stats b{{display:block;font-size:22px;color:#168675}}summary{{cursor:pointer;font-weight:600}}</style>
+<style>body{{font:14px/1.5 'Segoe UI',Arial,sans-serif;color:#182a30;background:#f4f7f6;max-width:1320px;margin:auto;padding:28px}}h1,h2{{margin:.5em 0}}a{{color:#168675}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:12px}}img{{width:100%;display:block}}.stats{{display:flex;flex-wrap:wrap;gap:12px}}.stats div,details{{background:white;border:1px solid #dbe3e2;border-radius:10px;padding:14px;margin:6px 0}}.stats b{{display:block;font-size:22px;color:#168675}}summary{{cursor:pointer;font-weight:600}}.timeline{{overflow-x:auto;display:grid;gap:12px;margin:12px 0}}.timeline img{{width:100%;min-width:760px}}.minute-links{{padding:12px;line-height:2}}</style>
 <h1>JR-CORE MicroVision · Session report</h1><p>{esc(stats["session_id"])} · offline analysis of saved observations</p>
 <div class="stats"><div>Source frames<b>{frames:,}</b></div><div>Source span<b>{duration/60:.2f} min</b></div><div>Segments<b>{stats["segments"]}</b></div><div>Temporary track IDs<b>{len(summary)}</b></div><div>Missing events<b>{stats["missing_history_events"]}</b></div><div>Audio sidecars<b>{len(audio)}</b></div></div>
 <p><a href="../../data/">Full CSV dataset</a> · <a href="track_summary.csv">Track summary CSV</a> · <a href="summary.json">Session summary JSON</a> · <a href="../rendered/">Annotated video folder</a></p>
 <p>Plots average saved samples in {step}s bins; missing values are not zeros. Visual timelines use the source sensor clock; system telemetry and stages each use their own first published timestamp as zero. Track IDs are temporary observations, not unique people. Expression scores are experimental visual model outputs, not a measurement of internal emotions, attention or performance.</p>
-<h2>Session overview</h2><div class="grid">{''.join(blocks)}</div><h2>Per-track observations</h2>{''.join(tracks_html) or '<p>No tracked faces recorded.</p>'}<h2>Original video</h2><ul>{source_links}</ul></html>"""
+{minute_html}<h2>Session overview</h2><div class="grid">{''.join(blocks)}</div><h2>Per-track observations</h2>{''.join(tracks_html) or '<p>No tracked faces recorded.</p>'}<h2>Original video</h2><ul>{source_links}</ul></html>"""
     (temp/"index.html").write_text(page,encoding="utf-8")
-    temp.rename(dest)
+    backup=None
+    if dest.is_dir():
+        index=1
+        while (root/f"report_previous_{index:03d}").exists():index+=1
+        backup=root/f"report_previous_{index:03d}"
+        dest.rename(backup)
+    try:temp.rename(dest)
+    except Exception:
+        if backup is not None and not dest.exists():backup.rename(dest)
+        raise
     return dest/"index.html"
