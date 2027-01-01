@@ -54,7 +54,7 @@ class AnalysisDialog(W.QDialog):
     def refresh(self,*_):
         busy=bool(self.job and self.job.thread.is_alive())
         self.start.setEnabled(self.project is not None and not busy)
-        self.start.setText("Start analysis & render" if self.video.isChecked() else "Generate report")
+        self.start.setText("Start analysis && render" if self.video.isChecked() else "Generate report")
     def begin(self):
         if self.project is None or (self.job and self.job.thread.is_alive()):return
         self.job=AnalysisJob(self.project,self.video.isChecked())
