@@ -10,7 +10,7 @@ import struct
 import time
 from shared import encode_json
 from record_protocol import RecordHistory,event_header
-from session_control import Pairing,Lease
+from session_control import Pairing,Lease,Poweroff
 
 
 def cpu_ticks():
@@ -113,6 +113,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
     history=RecordHistory(cfg.record_buffer_mib*1024*1024) if cfg.recording_enabled else None
     lease=Lease(record_gate) if history is not None else None
     pairing=Pairing(cfg.record_pin,cfg.record_token) if lease else None
+    poweroff=Poweroff(bool(getattr(cfg,"safe_shutdown",False) and lease and not cfg.mock))
     def clear_history():
         history.events.clear();history.bytes=0;history.sources.clear();history.evicted=0
     def descriptor():
@@ -125,7 +126,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                 "mesh_preprocess","mesh_presence","mesh_min_px","mesh_margin","mesh_overlap","mesh_workers","main_ring",
                 "expression_fps","expression_min_px","expression_score_mode","motion_fps","motion_threshold","cv_threads","archive_fps","archive_jpeg_backend")},
             models={k:Path(getattr(cfg,k+"_model")).name for k in ("pose","face","mesh","expression")},
-            version="edge-v0.6.0",mock=cfg.mock,lease_active=lease.active())
+            version="edge-v0.6.1",mock=cfg.mock,lease_active=lease.active(),safe_shutdown=poweroff.enabled)
     page=Path(__file__).with_name("viewer.html").read_bytes()
     class Handler(BaseHTTPRequestHandler):
         protocol_version="HTTP/1.1"
@@ -147,7 +148,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
         def do_POST(self):
             try:
                 if history is None:return self.respond(503,b"recorder disabled","text/plain")
-                if self.path not in ("/pair","/record/start","/record/stop"):return self.respond(404,b"not found","text/plain")
+                if self.path not in ("/pair","/record/start","/record/stop","/control/shutdown"):return self.respond(404,b"not found","text/plain")
                 if self.path!="/pair" and not self.authorized():return self.respond(401,b"pairing required","text/plain")
                 if self.headers.get("Content-Type","").split(";")[0]!="application/json":return self.respond(415,b"JSON required","text/plain")
                 try:
@@ -160,9 +161,30 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                     code,key=pairing.attempt(obj.get("pin"))
                     if key is not None:return self.respond(200,encode_json({"token":key}),"application/json")
                     return self.respond(code,b"Invalid PIN or retry later","text/plain")
+                if self.path=="/control/shutdown":
+                    # Only the dedicated laptop link, paired bearer, explicit confirmation.
+                    if self.client_address[0]!="10.77.0.1":
+                        return self.respond(403,b"Dedicated Ethernet operator only","text/plain")
+                    if obj!={"confirm":"poweroff"}:
+                        return self.respond(400,b"Explicit poweroff confirmation required","text/plain")
+                    with cache.cv: code=poweroff.reserve(lease)
+                    if code!=200:
+                        return self.respond(code,b"Poweroff disabled, pending or recording active","text/plain")
+                    result=poweroff.queue()
+                    if result=="failed":
+                        with cache.cv:poweroff.pending=False
+                        return self.respond(503,b"Poweroff helper unavailable; install/check service","text/plain")
+                    # If the helper was queued, acknowledge before requesting coordinated
+                    # worker exit. On uncertain timeout fail closed: no new recording.
+                    try:
+                        if result=="unknown":
+                            return self.respond(504,b"Poweroff request status unknown; check jrcore-edgeAI","text/plain")
+                        return self.respond(200,encode_json({"state":"queued","delay_s":15}),"application/json")
+                    finally:
+                        stop.set()
                 with cache.cv:
                     if self.path=="/record/start":
-                        key=lease.begin()
+                        key=None if poweroff.pending else lease.begin()
                         if key:
                             clear_history()
                             cache.archive=None
@@ -313,7 +335,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                     system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
                     system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.6.0",recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive and (lease is None or lease.active()),archive_fps=cfg.archive_fps,archive_backend=cfg.archive_jpeg_backend,recording_active=lease.active() if lease else False,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
+                    cache.status=dict(version="edge-v0.6.1",safe_shutdown=poweroff.enabled,recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive and (lease is None or lease.active()),archive_fps=cfg.archive_fps,archive_backend=cfg.archive_jpeg_backend,recording_active=lease.active() if lease else False,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
                         stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
                         analysis=cache.analysis_summary)

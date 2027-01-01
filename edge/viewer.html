@@ -131,7 +131,7 @@ td{color:var(--text)}
 <div class="app">
 <header class="topbar">
   <div class="brand"><span class="brand-mark" aria-hidden="true"></span><div><h1>MICROVISION</h1><small>JR-CORE LAB</small></div></div>
-  <div class="connection"><span id="version">Edge</span><span id="state" class="status-pill" data-state="wait" role="status">CONNECTING</span></div>
+  <div class="connection"><span id="version">jrcore-edgeAI</span><span id="state" class="status-pill" data-state="wait" role="status">CONNECTING</span></div>
 </header>
 <main>
 <div class="strip" aria-label="System metrics">
@@ -397,7 +397,7 @@ function updateExpression(card,face,header){
  card.expBars.hidden=!entry;
  if(!entry){
   card.expTop.textContent="—";
-  card.expState.textContent=expr?.state==="error"?"Model unavailable · check Pi terminal":face.mesh_status!=="ok"?"Waiting for valid face mesh":"Waiting for recent expression sample";
+  card.expState.textContent=expr?.state==="error"?"Model unavailable · check jrcore-edgeAI terminal":face.mesh_status!=="ok"?"Waiting for valid face mesh":"Waiting for recent expression sample";
   return;
  }
  const scores=entry.scores,top=scores.indexOf(Math.max(...scores));
@@ -490,7 +490,7 @@ async function telemetry(){
    status=await res.json();health();
    if(status.stages){
     const s=status.stages,sys=status.system||{},a=status.analysis;
-    setText("version",status.version||"Edge");
+    setText("version",status.version?String(status.version).replace(/^edge-v/,"jrcore-edgeAI v"):"jrcore-edgeAI");
     const preview=status.preview||[videoCanvas.width,videoCanvas.height];
     setText("camera","CAMERA · "+preview[0]+"×"+preview[1]);
     setText("capture",fmt(s.capture?.fps_sustained??s.capture?.fps," fps"));

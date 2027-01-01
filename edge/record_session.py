@@ -235,7 +235,7 @@ def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3,ou
 def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,info):
     outputs=dict(outputs or {})
     if outputs.get("require_preview") and not info.get("preview_resolution"):
-        raise ValueError("Update Pi to edge-v0.5.1 for the preview archive")
+        raise ValueError("Update jrcore-edgeAI to v0.5.1 or later for the preview archive")
     session_id=datetime.now().strftime("%Y%m%d_%H%M%S")+"_"+uuid.uuid4().hex[:8]
     folder=root/session_id;folder.mkdir()
     manifest=dict(schema=2,session_id=session_id,state="recording",started_utc=utc(),

@@ -1,17 +1,17 @@
-# JR-CORE MicroVision Desktop v0.1.1
+# JR-CORE MicroVision Desktop v0.1.2
 
-Native Qt operator console for the Raspberry Pi / Hailo Edge v0.6.x protocol.
+Native Qt operator console for the Raspberry Pi / Hailo jrcore-edgeAI v0.6.x protocol.
 Compact workspace update to the experimental native desktop, not a finished Windows release.
 No WebView2, Chromium, browser tabs, local web server, or AI model execution
 on the laptop. The existing browser dashboard remains available for debugging.
 
-## Compact workspace (v0.1.1)
+## Compact workspace (v0.1.2)
 
 - Wide windows use a resizable side-by-side live camera and face activity panel.
   Drag the splitter to choose a bigger camera or wider/auto-wrapping face grid.
   At narrow widths the layout stacks vertically. Face cards have independent
   scrolling, so the camera stays visible with many tracks.
-- Edge and desktop telemetry are one slim inline strip (wraps on narrow screens).
+- jrcore-edgeAI and desktop telemetry are one slim inline strip (wraps on narrow screens).
   Credentials disappear after successful pairing. Session paths/errors use
   a compact footer with full text in the tooltip and a folder shortcut.
 - True fullscreen is aspect-fit without a permanent toolbar; Esc or the
@@ -21,9 +21,11 @@ on the laptop. The existing browser dashboard remains available for debugging.
   Window/taskbar icon and EXE icon use the same assets; run the build script
   again to apply the EXE icon. Windows taskbar behavior/packaging still needs
   native validation.
-- No Pi camera, Hailo, network protocol or recording pipeline changes in this
-  UI-only release. A larger painted viewport may marginally change laptop
-  CPU use; measure on the target Windows machine.
+- The in-dashboard logo/title/version row has been removed. The supplied logo
+  remains the window/taskbar/EXE icon. Connection, recording and power control
+  share a compact toolbar. Camera and face panel behavior is unchanged.
+- No camera, Hailo, or recording-format changes. A larger painted viewport
+  may marginally change laptop CPU use; measure on the target Windows machine.
 
 ## Architecture
 
@@ -52,15 +54,24 @@ on the laptop. The existing browser dashboard remains available for debugging.
 
 ## Raspberry Pi
 
-Use the already installed Edge v0.6.0 engine with recorder enabled. No new
-camera, Hailo, OLED, or systemd dependency in this release. Stop previous
-engine if necessary, then:
+Safe Shutdown requires jrcore-edgeAI v0.6.1 on the Pi. Stop the old
+engine with Ctrl+C (finish any recording first), then update the **same**
+branch on both machines. The one-time root installer adds a fixed systemd
+poweroff helper and exact sudoers command for the non-root engine account;
+it does not start the helper, install an autostart unit, or power off the Pi.
+Without the installer/opt-in flag, ordinary streaming and recording remain
+compatible with v0.6.0, but Safe Shutdown is unavailable.
 
 ```bash
-cd ~/JRMicroVision-edge/edge
+cd ~/JRMicroVision-edge
+git fetch origin
+git switch desktop-v0.1.2
+git pull --ff-only
+cd edge
+sudo bash install_safe_shutdown.sh
 python3 main.py --ai mesh --mesh-overlap --mesh-workers 2 --cv-threads 1 \
   --detector-preprocess yuv --expression-experiment --expression-fps 3 \
-  --recording-enabled --record-buffer-mib 128 --archive-fps 10
+  --recording-enabled --record-buffer-mib 128 --archive-fps 10 --safe-shutdown
 ```
 
 Pi is still 10.77.0.2 on the direct Ethernet interface; laptop 10.77.0.1.
@@ -69,6 +80,29 @@ The Pi's raw archive is an unannotated 4K JPEG-derived stream, sampled at 10
 FPS by default; capture and AI remain targeted at 15 FPS. With recording
 inactive, the 4K encoder should remain idle.
 
+### Safe Shutdown
+
+The button is available only on a paired live connection to an opt-in
+v0.6.1 engine. It asks for explicit confirmation. If recording, Stop
+drains and finalizes all selected laptop outputs, and an error/recording
+warning cancels automatic poweroff. On the Pi, the authenticated endpoint
+accepts only the direct Ethernet operator (10.77.0.1), rejects active
+recording leases and blocks new starts once a shutdown request is reserved.
+A fixed root-owned systemd service waits 15 seconds before asking systemd
+to power off, allowing the engine's coordinated worker cleanup to start
+first. "POWEROFF QUEUED" is an acknowledgement, not proof the Pi is off.
+Wait until OS shutdown completes before removing physical power.
+A request with an uncertain outcome is never retried automatically.
+Disconnect/close/temporary network loss never powers off the Pi.
+This is **not** an always-available controller: the engine must still be
+running and paired. Autostart, start/stop/restart and OLED remain separate
+future work. To remove the installed helper (only while no shutdown is
+pending), remove /etc/sudoers.d/jrcore-poweroff and
+/etc/systemd/system/jrcore-poweroff.service as root, then systemctl
+daemon-reload; launch without --safe-shutdown.
+Only the HTTP/service command logic was simulated in development, not
+an actual poweroff on the physical Pi.
+
 ## Windows developer test (one time)
 
 Use PowerShell in the existing repository clone:
@@ -76,7 +110,7 @@ Use PowerShell in the existing repository clone:
 ```powershell
 cd ~/JRMicroVision-edge
 git fetch origin
-git switch desktop-v0.1.1
+git switch desktop-v0.1.2
 git pull --ff-only
 cd desktop
 py -3 -m venv .venv-desktop
@@ -165,5 +199,6 @@ synthetic 720p inputs (not physical 4K or Hailo testing).
 - Benchmark on target Windows laptop with real Pi, compare idle vs recording.
 - Measure 1, 3, 8, and larger consented subject counts; tune if needed.
 - Separate persistent Pi systemd control service (start, stop, restart,
-  safe reboot/poweroff) and autostart; no remote privileged controls yet.
+  safe reboot/poweroff while engine is offline) and autostart. The current
+  poweroff-only helper is intentionally narrow.
 - Choose installer and verify native Windows release; OLED hardware later.

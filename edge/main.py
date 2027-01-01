@@ -52,6 +52,7 @@ def arguments():
     p.add_argument("--expression-fps",type=float,default=3,help="Total face classification attempts per second, shared across tracks")
     p.add_argument("--expression-min-px",type=int,default=96)
     p.add_argument("--expression-score-mode",choices=["auto","logits","probabilities"],default="auto")
+    p.add_argument("--safe-shutdown",action="store_true",help="Enable paired poweroff via installed jrcore-poweroff.service (private Ethernet only)")
     p.add_argument("--recording-enabled",action="store_true",help="Opt-in transient archive history for an authorized laptop recorder")
     p.add_argument("--archive-fps",type=float,default=None,help="Archive 4K rate cap (recording default 10, legacy default camera FPS)")
     p.add_argument("--archive-jpeg-backend",choices=["opencv","yuv"],default="opencv",help="Experimental direct I420 JPEG (requires simplejpeg; verify colors)")
@@ -84,7 +85,8 @@ def arguments():
             and 0<=a.oled_bus<=32 and 0x08<=a.oled_address<=0x77
             and (not a.recording_enabled or not a.no_archive)
             and (not a.expression_experiment or (a.ai=="mesh" and (a.no_archive or a.recording_enabled) and not a.mock))
-            and not (a.mock and a.ai!="off")):
+            and not (a.mock and a.ai!="off")
+            and (not a.safe_shutdown or (a.recording_enabled and not a.mock and a.host=="10.77.0.2"))):
         p.error("Invalid dimensions/aspect, frame rate, quality, thread or model settings")
     a.record_token=secrets.token_urlsafe(24) if a.recording_enabled else None
     a.record_pin=f"{secrets.randbelow(1_000_000):06d}" if a.recording_enabled else None
@@ -133,7 +135,7 @@ def run(cfg):
         for name,fn,args in jobs:
             process=ctx.Process(name=name,target=fn,args=args)
             process.start(); processes.append(process)
-        print(f"JR MicroVision Edge | http://{cfg.host}:{cfg.port} | AI={cfg.ai} | mock={cfg.mock}",flush=True)
+        print(f"JR MicroVision jrcore-edgeAI | http://{cfg.host}:{cfg.port} | AI={cfg.ai} | mock={cfg.mock}",flush=True)
         if cfg.recording_enabled:
             print("MicroVision pairing PIN: "+cfg.record_pin,flush=True)
         while not stop.wait(.25):
@@ -160,7 +162,7 @@ def run(cfg):
             p.join(2)
             if p.is_alive(): p.kill(); p.join()
             if p.exitcode not in (0,None): code=1
-        print("Edge stopped",flush=True)
+        print("jrcore-edgeAI stopped",flush=True)
     return code
 
 
