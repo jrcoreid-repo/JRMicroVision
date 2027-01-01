@@ -25,6 +25,7 @@ class LayoutTests(unittest.TestCase):
         self.assertFalse(hasattr(w,"logo"))
         self.assertEqual(w.power.text(),"Safe Shutdown")
         self.assertFalse(w.power.isEnabled())
+        self.assertEqual(w.notice.toolTip(),"Enter the 6-digit PIN shown on jrcore-edgeAI.")
         self.assertTrue(any(x.text()=="jrcore-edgeAI" for x in w.findChildren(QtWidgets.QLabel)))
         w.resize(820,580);self.settle()
         self.assertEqual(w.splitter.orientation(),Qt.Vertical)
