@@ -60,6 +60,7 @@ def arguments():
     p.add_argument("--recording-enabled",action="store_true",help="Opt-in transient archive history for an authorized laptop recorder")
     p.add_argument("--archive-fps",type=float,default=None,help="Archive 4K rate cap (recording default 10, legacy default camera FPS)")
     p.add_argument("--archive-jpeg-backend",choices=["opencv","yuv"],default="opencv",help="Experimental direct I420 JPEG (requires simplejpeg; verify colors)")
+    p.add_argument("--tft-status-file",default=None,help="Private local TFT mailbox; display runs independently")
     p.add_argument("--oled",choices=["off","mock","ssd1306","sh1106"],default="off")
     p.add_argument("--oled-bus",type=int,default=1)
     p.add_argument("--oled-address",type=lambda s:int(s,0),default=0x3c)
@@ -99,6 +100,9 @@ def arguments():
 
 
 def run(cfg):
+    if getattr(cfg,"tft_status_file",None):
+        from tft_status import publish
+        publish(cfg.tft_status_file,"initializing",dict(pin=cfg.record_pin,host=cfg.host))
     ctx=mp.get_context("spawn")
     stop=ctx.Event()
     record_gate=ctx.Event() if cfg.recording_enabled else None
