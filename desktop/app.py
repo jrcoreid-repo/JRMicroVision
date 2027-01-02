@@ -193,7 +193,7 @@ class SavingDialog(W.QDialog):
         super().__init__(parent)
         self.setWindowTitle("MicroVision · Saving session")
         self.setWindowModality(Qt.WindowModal);self.setMinimumWidth(490)
-        self.finished=False
+        self.save_finished=False
         layout=W.QVBoxLayout(self);layout.setContentsMargins(24,22,24,20);layout.setSpacing(12)
         self.title=label("Saving research session","title");layout.addWidget(self.title)
         self.subtitle=label("Please do not close the software until saving is complete.","muted")
@@ -209,16 +209,16 @@ class SavingDialog(W.QDialog):
         self.summary=label("","muted");self.summary.setWordWrap(True);layout.addWidget(self.summary)
         actions=W.QHBoxLayout();actions.addStretch(1)
         self.folder=button("Open session folder",icon="folder");self.folder.clicked.connect(parent.show_folder);actions.addWidget(self.folder);self.folder.hide()
-        self.done=button("Done","primary");self.done.clicked.connect(self.accept);self.done.setEnabled(False);actions.addWidget(self.done)
+        self.done_button=button("Done","primary");self.done_button.clicked.connect(self.accept);self.done_button.setEnabled(False);actions.addWidget(self.done_button)
         layout.addLayout(actions)
     def refresh(self,state,elapsed,crop_enabled):
-        mode=state.get("state");self.finished=mode in ("complete","error")
+        mode=state.get("state");self.save_finished=mode in ("complete","error")
         success=mode=="complete" and state.get("message")=="Session saved"
-        self.title.setText("Session saved" if success else "Review session" if self.finished else "Saving research session")
+        self.title.setText("Session saved" if success else "Review session" if self.save_finished else "Saving research session")
         self.subtitle.setText("All requested files have been finalized." if success else
-                              "Check the result below and review the session folder." if self.finished else
+                              "Check the result below and review the session folder." if self.save_finished else
                               "Please do not close the software until saving is complete.")
-        self.progress.setVisible(not self.finished)
+        self.progress.setVisible(not self.save_finished)
         raw=bool(state.get("raw_saved"));csv=bool(state.get("csv_saved") or state.get("csv_done"))
         crop=state.get("face_samples") is not None or state.get("crop_done")
         for key,complete,active,detail in (
@@ -226,15 +226,17 @@ class SavingDialog(W.QDialog):
             ("csv",csv,mode=="exporting" or bool(state.get("csv_detail")),state.get("csv_detail") or (state.get("detail","") if mode=="exporting" else "")),
             ("crop",crop,mode=="sampling" or bool(state.get("crop_detail")),f"{state['face_samples']:,} crops saved" if state.get("face_samples") is not None else state.get("crop_detail") or (state.get("detail","") if mode=="sampling" else ""))):
             status,desc=self.rows[key];enabled=key!="crop" or crop_enabled
-            status.setText("Not requested" if not enabled else "Saved" if complete else "Failed" if state.get(key+"_failed") else "Not completed" if self.finished else "Processing…" if active else "Waiting")
+            status.setText("Not requested" if not enabled else "Saved" if complete else "Failed" if state.get(key+"_failed") else "Not completed" if self.save_finished else "Processing…" if active else "Waiting")
             status.setStyleSheet("color:#168675;font-weight:600;" if complete else "color:#65767c;")
+            if complete and key=="csv":detail="Time-series logs saved"
+            if complete and key=="crop" and state.get("face_samples") is None:detail="Face dataset saved"
             desc.setText(detail if enabled else "");desc.setVisible(bool(enabled and detail))
-        self.summary.setText((state.get("message","") if self.finished else "Finalizing on this computer. Rendering is a separate task.")+("  ·  "+elapsed if elapsed else ""))
-        self.done.setEnabled(self.finished);self.folder.setVisible(bool(self.finished and state.get("folder")))
+        self.summary.setText((state.get("message","") if self.save_finished else "Finalizing on this computer. Rendering is a separate task.")+("  ·  "+elapsed if elapsed else ""))
+        self.done_button.setEnabled(self.save_finished);self.folder.setVisible(bool(self.save_finished and state.get("folder")))
     def reject(self):
-        if self.finished:super().reject()
+        if self.save_finished:super().reject()
     def closeEvent(self,event):
-        if not self.finished:event.ignore()
+        if not self.save_finished:event.ignore()
         else:super().closeEvent(event)
 
 class Window(W.QMainWindow):
