@@ -60,6 +60,7 @@ def arguments():
     p.add_argument("--recording-enabled",action="store_true",help="Opt-in transient archive history for an authorized laptop recorder")
     p.add_argument("--archive-fps",type=float,default=None,help="Archive 4K rate cap (recording default 10, legacy default camera FPS)")
     p.add_argument("--archive-jpeg-backend",choices=["opencv","yuv"],default="opencv",help="Experimental direct I420 JPEG (requires simplejpeg; verify colors)")
+    p.add_argument("--audio-usb",action="store_true",help="Enable native USB audio waveform/level preview (no recording yet)")
     p.add_argument("--tft-status-file",default=None,help="Private local TFT mailbox; display runs independently")
     p.add_argument("--oled",choices=["off","mock","ssd1306","sh1106"],default="off")
     p.add_argument("--oled-bus",type=int,default=1)
@@ -107,6 +108,7 @@ def run(cfg):
     stop=ctx.Event()
     record_gate=ctx.Event() if cfg.recording_enabled else None
     display_status=Slot(ctx,16*1024) if cfg.oled!="off" else None
+    audio=Slot(ctx,32*1024) if getattr(cfg,"audio_usb",False) else None
     camera_commands=Slot(ctx,4096) if cfg.recording_enabled else None
     camera_state=Slot(ctx,16*1024) if cfg.recording_enabled else None
     main=(FrameRing(ctx,cfg.width*cfg.height*3//2,cfg.main_ring) if cfg.ai=="mesh"
@@ -122,6 +124,7 @@ def run(cfg):
     if display_status is not None:names.append("oled")
     if cfg.ai!="off": names.append("hailo")
     if expression is not None: names.append("expression")
+    if audio is not None:names.append("audio")
     stats={name:Stats(ctx) for name in names}
     jobs=[
         ("capture",capture,(cfg,stop,main,low,stats["capture"],camera_commands,camera_state)),
@@ -131,7 +134,10 @@ def run(cfg):
     if not cfg.no_archive: jobs.append(("jpeg4k",encode,(cfg,stop,main,archive,stats["jpeg4k"],False,record_gate)))
     if cfg.ai!="off": jobs.append(("hailo",inference,(cfg,stop,low,predictions,stats["hailo"],main)))
     if expression is not None: jobs.append(("expression",expression_worker,(cfg,stop,main,predictions,expression,stats["expression"])))
-    jobs.append(("network",serve,(cfg,stop,preview,archive,predictions,heat,stats,stats["network"],expression,record_gate,display_status,camera_commands,camera_state)))
+    if audio is not None:
+        from audio_usb import worker as audio_worker
+        jobs.append(("audio",audio_worker,(cfg,stop,audio,stats["audio"])))
+    jobs.append(("network",serve,(cfg,stop,preview,archive,predictions,heat,stats,stats["network"],expression,record_gate,display_status,camera_commands,camera_state,audio)))
     if display_status is not None:
         from oled_worker import oled_worker
         jobs.append(("oled",oled_worker,(cfg,stop,display_status,stats["oled"])))
