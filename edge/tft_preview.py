@@ -89,6 +89,18 @@ def boot(progress,logo):
     text(d,(160,207),"STARTING  /  DEMO",10,MUTED,True,anchor="mm")
     return im
 
+def shutdown_screen(progress,logo):
+    """Visual-only demo; never requests system poweroff."""
+    im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
+    p=min(1,max(0,progress))
+    paste_logo(im,logo,118,21,84,max(.35,1-.55*p))
+    text(d,(160,124),"jrcore-edgeAI",19,FG,True,anchor="mm")
+    icon(d,154,142,"power",TEAL)
+    text(d,(160,166),"Preview stopped" if p>=1 else "Shutting down",16,FG,True,anchor="mm")
+    bar(d,47,190,226,p,GREEN)
+    text(d,(160,211),"DEMO  /  DEVICE STAYS ON",9,MUTED,True,anchor="mm")
+    return im
+
 def dashboard(elapsed=0,logo=None):
     # The preview never reads engine state: every displayed value is simulated.
     im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
@@ -201,30 +213,42 @@ class TFT:
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--logo",type=Path,help="Optional transparent PNG logo")
-    p.add_argument("--preview-only",type=Path,help="Save dashboard and boot PNGs without hardware")
+    p.add_argument("--preview-only",type=Path,help="Save dashboard, boot and shutdown PNGs without hardware")
     args=p.parse_args();logo=load_logo(args.logo)
     if args.preview_only:
         dashboard(6,logo).save(args.preview_only)
         boot(1,logo).save(args.preview_only.with_name(args.preview_only.stem+"_boot.png"))
+        shutdown_screen(.55,logo).save(args.preview_only.with_name(args.preview_only.stem+"_shutdown.png"))
         return
     with TFT() as display:
-        # Show the splash for five seconds after its first transfer.
-        prev=boot(0,logo)
-        display.update(prev,None)
-        boot_start=time.monotonic()
-        for step in range(1,25):
-            target=boot_start+step*.2
-            time.sleep(max(0,target-time.monotonic()))
-            if time.monotonic()>=boot_start+5:break
-            im=boot(step/24,logo)
-            display.update(im,prev);prev=im
-        time.sleep(max(0,boot_start+5-time.monotonic()))
-        start=time.monotonic();prev=None
-        while True:
-            now=time.monotonic();im=dashboard(now-start,logo)
-            n=display.update(im,prev);prev=im
-            print(f"DEMO | SPI payload {n:,} bytes | draw+transfer {(time.monotonic()-now)*1000:.1f} ms",flush=True)
-            time.sleep(max(0,.5-(time.monotonic()-now)))
+        try:
+            # Show the splash for five seconds after its first transfer.
+            prev=boot(0,logo)
+            display.update(prev,None)
+            boot_start=time.monotonic()
+            for step in range(1,25):
+                target=boot_start+step*.2
+                time.sleep(max(0,target-time.monotonic()))
+                if time.monotonic()>=boot_start+5:break
+                im=boot(step/24,logo)
+                display.update(im,prev);prev=im
+            time.sleep(max(0,boot_start+5-time.monotonic()))
+            start=time.monotonic();prev=None
+            while True:
+                now=time.monotonic();im=dashboard(now-start,logo)
+                n=display.update(im,prev);prev=im
+                print(f"DEMO | SPI payload {n:,} bytes | draw+transfer {(time.monotonic()-now)*1000:.1f} ms",flush=True)
+                time.sleep(max(0,.5-(time.monotonic()-now)))
+        except KeyboardInterrupt:
+            print("\nShowing shutdown preview (device stays on).",flush=True)
+            prev=None;start=time.monotonic()
+            for step in range(13):
+                target=start+step*.25
+                time.sleep(max(0,target-time.monotonic()))
+                im=shutdown_screen(step/12,logo)
+                display.update(im,prev);prev=im
+            time.sleep(.5)
+            print("Display preview stopped.",flush=True)
 
 if __name__=="__main__":
     try:main()
