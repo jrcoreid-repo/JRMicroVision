@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JR-CORE ILI9341 design prototype: mock data only, no engine integration."""
+"""Shared ILI9341 dashboard renderer and standalone demo."""
 import argparse
 import base64
 import io
@@ -27,8 +27,8 @@ def font(size,bold=False,mono=False):
 def text(d,xy,s,size=11,color=FG,bold=False,mono=False,anchor=None):
     d.text(xy,str(s),font=font(size,bold,mono),fill=color,anchor=anchor)
 
-def panel(d,b):
-    d.rounded_rectangle(b,radius=6,fill=PANEL,outline=LINE)
+def panel(d,b,fill=PANEL,outline=LINE):
+    d.rounded_rectangle(b,radius=6,fill=fill,outline=outline)
 
 def bar(d,x,y,w,value,color):
     d.rounded_rectangle((x,y,x+w,y+3),2,fill=LINE)
@@ -134,39 +134,43 @@ def dashboard(elapsed=0,logo=None,data=None):
     res=data.get("resolution");fps=data.get("fps")
     footer=("4K" if res==[3840,2160] else f"{res[1]}p" if isinstance(res,list) and len(res)==2 else "--")
     if number(fps):footer+=f" {fps:g}FPS"
-    im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
+    # One second per colour, driven by the recording clock, not telemetry refreshes.
+    pulse=recording and data.get("phase")=="live" and seconds is not None and seconds%2==0
+    background,surface,outline=("#c2162d","#aa1024","#e97784") if pulse else (BG,PANEL,LINE)
+    fg,muted,accent=("#ffffff","#ffe9ea","#ffffff") if pulse else (FG,MUTED,TEAL)
+    im=Image.new("RGB",(W,H),background);d=ImageDraw.Draw(im)
     paste_logo(im,logo,8,5,26)
-    text(d,(41,6),"jrcore-edgeAI",15,FG,True)
-    text(d,(41,23),"MicroVision",9,MUTED)
+    text(d,(41,6),"jrcore-edgeAI",15,fg,True)
+    text(d,(41,23),"MicroVision",9,muted)
     tag(d,268,10,state,TEAL if state=="LIVE" else AMBER)
-    d.line((8,36,312,36),fill=LINE)
+    d.line((8,36,312,36),fill=outline)
 
-    panel(d,(8,41,207,91));panel(d,(213,41,312,91))
-    icon(d,16,48,"lock",TEAL)
-    text(d,(34,47),"PAIRING PIN",9,MUTED,True)
-    text(d,(16,58),pin,27,FG,True,True)
-    icon(d,220,47,"lan",TEAL)
-    text(d,(238,47),"LAN LINK" if link else "NO LINK",9,TEAL if link else MUTED,True)
-    text(d,(221,63),host,11,FG,True,True)
-    text(d,(221,78),("1 Gbps" if speed==1000 else f"{speed} Mbps") if link and number(speed) and speed>0 else "--",9,MUTED)
+    panel(d,(8,41,207,91),surface,outline);panel(d,(213,41,312,91),surface,outline)
+    icon(d,16,48,"lock",accent)
+    text(d,(34,47),"PAIRING PIN",9,muted,True)
+    text(d,(16,58),pin,27,fg,True,True)
+    icon(d,220,47,"lan",accent)
+    text(d,(238,47),"LAN LINK" if link else "NO LINK",9,accent if link else muted,True)
+    text(d,(221,63),host,11,fg,True,True)
+    text(d,(221,78),("1 Gbps" if speed==1000 else f"{speed} Mbps") if link and number(speed) and speed>0 else "--",9,muted)
 
-    for x,ic,label,value,unit,c in [(8,"camera","CAPTURE",fmt(data.get("capture")),"fps",TEAL),(111,"chip","AI ENGINE",fmt(data.get("ai")),"fps",TEAL),(214,"temp","TEMP",fmt(data.get("temp")),"°C",FG)]:
-        panel(d,(x,96,x+98,148))
-        icon(d,x+7,103,ic,TEAL)
-        text(d,(x+24,103),label,9,MUTED,True)
+    for x,ic,label,value,unit,c in [(8,"camera","CAPTURE",fmt(data.get("capture")),"fps",accent),(111,"chip","AI ENGINE",fmt(data.get("ai")),"fps",accent),(214,"temp","TEMP",fmt(data.get("temp")),"°C",fg)]:
+        panel(d,(x,96,x+98,148),surface,outline)
+        icon(d,x+7,103,ic,accent)
+        text(d,(x+24,103),label,9,muted,True)
         text(d,(x+7,116),value,22,c,True)
-        text(d,(x+90,135),unit,9,MUTED,anchor="ra")
+        text(d,(x+90,135),unit,9,muted,anchor="ra")
 
     # Slim channel strips for CPU, memory and network.
-    icon(d,9,155,"chip",MUTED);text(d,(26,155),f"CPU {cpu:.0f}%" if number(cpu) else "CPU --",10,FG,True)
-    bar(d,9,175,83,cpu/100 if number(cpu) else 0,TEAL)
-    icon(d,107,155,"ram",MUTED);text(d,(123,155),f"RAM {ram/1024:.1f}GB" if number(ram) else "RAM --",10,FG,True)
+    icon(d,9,155,"chip",muted);text(d,(26,155),f"CPU {cpu:.0f}%" if number(cpu) else "CPU --",10,fg,True)
+    bar(d,9,175,83,cpu/100 if number(cpu) else 0,accent)
+    icon(d,107,155,"ram",muted);text(d,(123,155),f"RAM {ram/1024:.1f}GB" if number(ram) else "RAM --",10,fg,True)
     bar(d,107,175,90,ram/ram_total if number(ram) and number(ram_total) and ram_total>0 else 0,GREEN)
     for y,label,value in [(152,"TX",eth.get("tx_bps")),(166,"RX",eth.get("rx_bps"))]:
         c=TEAL if eth.get("available") and number(value) and value>0 else MUTED
         d.rounded_rectangle((214,y,235,y+12),2,fill="#dcefe9")
         text(d,(224,y+6),label,8,c,True,anchor="mm")
-        text(d,(311,y),rate(value) if eth.get("available") else "--",10,FG,False,True,"ra")
+        text(d,(311,y),rate(value) if eth.get("available") else "--",10,fg,False,True,"ra")
 
     # Mixer-style meter bridge: dark inset, not a dark dashboard.
     d.rounded_rectangle((8,184,312,214),5,fill="#20312e")
@@ -185,8 +189,8 @@ def dashboard(elapsed=0,logo=None,data=None):
     d.rounded_rectangle((8,220,66,235),3,fill="#f6e2e1" if recording else "#dcefe9")
     d.ellipse((14,225,19,230),fill=RED if recording else TEAL)
     text(d,(25,222),"REC" if recording else "IDLE",9,RED if recording else TEAL,True)
-    text(d,(75,221),f"{seconds//3600:02d}:{seconds//60%60:02d}:{seconds%60:02d}" if seconds is not None else "--:--:--",12,FG,True,True)
-    text(d,(312,222),footer,10,TEAL,True,anchor="ra")
+    text(d,(75,221),f"{seconds//3600:02d}:{seconds//60%60:02d}:{seconds%60:02d}" if seconds is not None else "--:--:--",12,fg,True,True)
+    text(d,(312,222),footer,10,accent,True,anchor="ra")
     return im
 
 class TFT:
