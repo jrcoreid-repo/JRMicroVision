@@ -22,7 +22,14 @@ class TailTests(unittest.TestCase):
                              published_monotonic_ns=k*100_000_000),b"\xff\xd8test\xff\xd9")
         with tempfile.TemporaryDirectory() as d:
             updates=[]
-            path=record(Client(),Path(d),5,stop,updates.append,0,{"drain_on_stop":True})
+            commits=[]
+            def on_commit(folder,manifest):
+                disk=json.loads((folder/"session.json").read_text())
+                self.assertEqual(disk["parts"],manifest["parts"])
+                for part in disk["parts"]:self.assertTrue((folder/part["name"]).is_dir())
+                commits.append(len(disk["parts"]))
+            path=record(Client(),Path(d),5,stop,updates.append,0,{"drain_on_stop":True},on_commit=on_commit)
+            self.assertEqual(commits,[0,1])
             m=json.loads((path/"session.json").read_text())
             self.assertEqual(m["counts"]["video"],3)
             self.assertEqual(m["stop_tail"],"drained")
@@ -73,3 +80,55 @@ class TailTests(unittest.TestCase):
                 self.assertEqual(state["state"],"complete")
                 self.assertTrue(state["csv_saved"]);self.assertEqual(state["message"],"Session saved")
 
+
+    def test_background_exports_before_stop_with_cross_part_match(self):
+        import csv,io
+        from PIL import Image
+        from record_session import Segment,atomic_json
+        client=SimpleNamespace(url="http://127.0.0.1:8000",token="test")
+        first_ready=threading.Event();release=threading.Event()
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d);info={"resolution":[320,180],"fps":15}
+            b=io.BytesIO();Image.new("RGB",(320,180),"red").save(b,"JPEG");jpeg=b.getvalue()
+            def fake_record(client,root,seconds,stop,progress,outputs=None,on_commit=None):
+                m=dict(source=info,outputs=outputs,parts=[],counts={"video":2},stop_tail="drained")
+                def commit(segment=None):
+                    if segment:m["parts"].append(segment.close())
+                    atomic_json(folder/"session.json",m);on_commit(folder,m)
+                def add(seg,event,kind,seq,ts):
+                    hdr=dict(event_id=event,kind=kind,source_seq=seq,sensor_ns=ts)
+                    payload=jpeg if kind=="video" else json.dumps(dict(frame_id=seq,sensor_ns=ts,poses=[],faces=[dict(track_id=4,score=.9,box=[.1,.1,.8,.9])])).encode()
+                    seg.event(hdr,payload,0)
+                commit();progress({"state":"recording","folder":d})
+                a=Segment(folder,1,info)
+                add(a,1,"video",1,1_000_000_000)
+                add(a,2,"analysis",1,1_000_000_000)
+                add(a,3,"video",2,7_000_000_000)
+                commit(a)
+                first_ready.set();release.wait(5)
+                # Analysis for frame 2 arrives in the next segment.
+                c=Segment(folder,2,info)
+                add(c,4,"analysis",2,7_000_000_000);commit(c)
+                progress({"state":"saving"});return folder
+            with patch("recording.record",side_effect=fake_record):
+                r=Recorder(client,Options(folder,5,face_interval=5))
+                try:
+                    self.assertTrue(first_ready.wait(3))
+                    until=time.monotonic()+3
+                    while time.monotonic()<until and not list((folder/"face_samples.partial").rglob("*.jpg")):
+                        time.sleep(.02)
+                    self.assertEqual(len(list((folder/"face_samples.partial").rglob("*.jpg"))),1)
+                    self.assertTrue((folder/"data.partial").is_dir())
+                    self.assertFalse((folder/"data").exists())
+                    self.assertEqual(r.snapshot()["state"],"recording")
+                    r.stop_recording()
+                finally:
+                    release.set();r.thread.join(5)
+                self.assertFalse(r.thread.is_alive())
+                self.assertEqual(r.snapshot()["state"],"complete",r.snapshot())
+                self.assertEqual(r.snapshot()["face_samples"],2)
+                with (folder/"face_samples/index.csv").open() as f:
+                    self.assertEqual([int(x["frame_id"]) for x in csv.DictReader(f)],[1,2])
+                with (folder/"data/observations.csv").open() as f:
+                    self.assertEqual(len(list(csv.DictReader(f))),2)
+                self.assertFalse((folder/"face_samples.partial").exists())
