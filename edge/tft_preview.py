@@ -81,34 +81,12 @@ def tag(d,x,y,label,color=TEAL):
 def boot(progress,logo):
     im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
     p=min(1,max(0,progress))
-    size=round(63+21*p)
-    paste_logo(im,logo,(W-size)//2,26+(84-size)//2,size,min(1,p*2))
-    text(d,(160,131),"jrcore-edgeAI",21,FG,True,anchor="mm")
-    text(d,(160,153),"MicroVision",13,TEAL,anchor="mm")
+    size=round(76+20*p)
+    paste_logo(im,logo,(W-size)//2,20+(96-size)//2,size,min(1,.35+p*2))
+    text(d,(160,138),"jrcore-edgeAI",21,FG,True,anchor="mm")
+    text(d,(160,160),"MicroVision",13,TEAL,anchor="mm")
     bar(d,47,190,226,p,GREEN)
     text(d,(160,207),"STARTING  /  DEMO",10,MUTED,True,anchor="mm")
-    return im
-
-CHECKS=(("camera","Camera"),("chip","AI accelerator"),("lan","Ethernet"),("mic","Audio"),("power","Display"))
-def checks(step,logo,ready=False):
-    im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
-    paste_logo(im,logo,11,8,29)
-    text(d,(48,8),"jrcore-edgeAI",15,FG,True)
-    text(d,(48,26),"Startup diagnostics",10,MUTED)
-    tag(d,268,10,"DEMO",AMBER)
-    panel(d,(9,48,311,199))
-    for i,(ic,label) in enumerate(CHECKS):
-        y=57+i*28
-        icon(d,20,y+3,ic,TEAL)
-        text(d,(42,y+2),label,12,FG)
-        if i<step:
-            icon(d,231,y+3,"check",TEAL)
-            text(d,(299,y+3),"READY",10,TEAL,True,anchor="ra")
-        else:
-            text(d,(299,y+3),"WAIT",10,MUTED,anchor="ra")
-        if i<4:d.line((20,y+22,300,y+22),fill=LINE)
-    bar(d,10,211,300,step/len(CHECKS),GREEN)
-    text(d,(160,228),"SYSTEM READY" if ready else "INITIALIZING",11,TEAL if ready else MUTED,True,anchor="mm")
     return im
 
 def dashboard(elapsed=0,logo=None):
@@ -167,7 +145,7 @@ def dashboard(elapsed=0,logo=None):
     text(d,(25,222),"REC",9,RED,True)
     seconds=int(elapsed)+1480
     text(d,(75,221),f"{seconds//3600:02d}:{seconds//60%60:02d}:{seconds%60:02d}",12,FG,True,True)
-    text(d,(312,222),"4K  /  HAILO-8",10,TEAL,True,anchor="ra")
+    text(d,(312,222),"4K 15FPS",10,TEAL,True,anchor="ra")
     return im
 
 class TFT:
@@ -223,23 +201,24 @@ class TFT:
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--logo",type=Path,help="Optional transparent PNG logo")
-    p.add_argument("--preview-only",type=Path,help="Save dashboard, boot, startup and ready PNGs without hardware")
+    p.add_argument("--preview-only",type=Path,help="Save dashboard and boot PNGs without hardware")
     args=p.parse_args();logo=load_logo(args.logo)
     if args.preview_only:
         dashboard(6,logo).save(args.preview_only)
         boot(1,logo).save(args.preview_only.with_name(args.preview_only.stem+"_boot.png"))
-        checks(3,logo).save(args.preview_only.with_name(args.preview_only.stem+"_checks.png"))
-        checks(5,logo,True).save(args.preview_only.with_name(args.preview_only.stem+"_ready.png"))
         return
     with TFT() as display:
-        prev=None
-        for step in range(1,13):
-            im=boot(step/12,logo);display.update(im,prev);prev=im
-            time.sleep(.055)
-        time.sleep(.35)
-        for step in range(6):
-            im=checks(step,logo,step==5);display.update(im,prev);prev=im
-            time.sleep(.4 if step<5 else 1.1)
+        # Show the splash for five seconds after its first transfer.
+        prev=boot(0,logo)
+        display.update(prev,None)
+        boot_start=time.monotonic()
+        for step in range(1,25):
+            target=boot_start+step*.2
+            time.sleep(max(0,target-time.monotonic()))
+            if time.monotonic()>=boot_start+5:break
+            im=boot(step/24,logo)
+            display.update(im,prev);prev=im
+        time.sleep(max(0,boot_start+5-time.monotonic()))
         start=time.monotonic();prev=None
         while True:
             now=time.monotonic();im=dashboard(now-start,logo)
