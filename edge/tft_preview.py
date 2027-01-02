@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """JR-CORE ILI9341 design prototype: mock data only, no engine integration."""
 import argparse
+import base64
+import io
 import glob
 import math
 import struct
@@ -12,8 +14,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageOps
 
 W,H=320,240
-BG="#0a1118"; PANEL="#14212b"; LINE="#263744"; FG="#edf4f6"
-MUTED="#a0b2bd"; GREEN="#9bd94f"; TEAL="#51d4c2"; AMBER="#f4ba58"; RED="#f17872"
+BG="#f6f8f7"; PANEL="#ffffff"; LINE="#d7e0dc"; FG="#17302e"
+MUTED="#5d706c"; GREEN="#6ba500"; TEAL="#148477"; AMBER="#b87c12"; RED="#bd4948"
 REGIONS=((0,0,320,34),(0,34,320,94),(0,94,320,158),(0,158,320,191),(0,191,320,240))
 FONT_DIR=Path("/usr/share/fonts/truetype/dejavu")
 
@@ -33,80 +35,139 @@ def bar(d,x,y,w,value,color):
     n=round(w*min(1,max(0,value)))
     if n:d.rounded_rectangle((x,y,x+n,y+3),2,fill=color)
 
-def load_logo(path):
-    if not path:return None
-    with Image.open(path) as src:
-        return ImageOps.contain(src.convert("RGBA"),(160,96),Image.Resampling.LANCZOS)
+def load_logo(path=None):
+    if path:
+        with Image.open(path) as src:
+            return ImageOps.contain(src.convert("RGBA"),(128,128),Image.Resampling.LANCZOS)
+    from tft_logo import LOGO_PNG_B64
+    with Image.open(io.BytesIO(base64.b64decode(LOGO_PNG_B64))) as src:
+        return src.convert("RGBA")
 
-def boot(progress,logo=None):
+def paste_logo(im,logo,x,y,size,opacity=1):
+    pic=ImageOps.contain(logo,(size,size),Image.Resampling.LANCZOS)
+    alpha=pic.getchannel("A").point(lambda a:round(a*opacity))
+    im.paste(pic,(x+(size-pic.width)//2,y+(size-pic.height)//2),alpha)
+
+def icon(d,x,y,name,c=MUTED):
+    # All icons are purpose-drawn for the 12px native TFT grid.
+    def line(coords,w=1):d.line([(x+a,y+b) for a,b in coords],fill=c,width=w)
+    def rect(a,b,e,f,r=1):d.rounded_rectangle((x+a,y+b,x+e,y+f),r,outline=c,width=1)
+    def dot(a,b,r=1):d.ellipse((x+a-r,y+b-r,x+a+r,y+b+r),fill=c)
+    if name=="camera":
+        rect(0,2,8,10);line([(8,4),(12,2),(12,10),(8,8)])
+    elif name=="chip":
+        rect(2,2,10,10);rect(4,4,8,8)
+        for t in (4,7):line([(t,0),(t,2)]);line([(t,10),(t,12)]);line([(0,t),(2,t)]);line([(10,t),(12,t)])
+    elif name=="temp":
+        rect(4,0,8,8,2);d.ellipse((x+3,y+6,x+9,y+12),outline=c);line([(6,3),(6,9)],2)
+    elif name=="lan":
+        rect(3,0,9,4);rect(0,8,4,12);rect(8,8,12,12);line([(6,4),(6,6),(2,6),(2,8)]);line([(6,6),(10,6),(10,8)])
+    elif name=="mic":
+        rect(4,0,8,8,2);line([(2,5),(2,8),(4,10),(8,10),(10,8),(10,5)]);line([(6,10),(6,12),(3,12),(9,12)])
+    elif name=="lock":
+        rect(1,5,11,12,2);d.arc((x+3,y,x+9,y+8),180,360,fill=c,width=1);dot(6,8)
+    elif name=="check":
+        line([(1,6),(4,9),(11,2)],2)
+    elif name=="power":
+        d.arc((x+1,y+1,x+11,y+11),-45,225,fill=c,width=1);line([(6,0),(6,6)],2)
+    elif name=="ram":
+        rect(0,2,12,9);line([(3,4),(3,7)]);line([(6,4),(6,7)]);line([(9,4),(9,7)]);line([(2,9),(2,11)]);line([(10,9),(10,11)])
+
+def tag(d,x,y,label,color=TEAL):
+    f=font(9,True);w=round(d.textlength(label,font=f))+12
+    d.rounded_rectangle((x,y,x+w,y+15),4,fill="#eaf1eb" if color!=AMBER else "#fff0da")
+    text(d,(x+6,y+2),label,9,color,True)
+
+def boot(progress,logo):
     im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
     p=min(1,max(0,progress))
-    if logo is not None:
-        scale=.76+.24*p
-        pic=logo.resize((max(1,round(logo.width*scale)),max(1,round(logo.height*scale))),Image.Resampling.LANCZOS)
-        alpha=pic.getchannel("A").point(lambda a:round(a*min(1,p*2)))
-        im.paste(pic,((W-pic.width)//2,34+(96-pic.height)//2),alpha)
-        text(d,(160,145),"jrcore-edgeAI",18,FG,True,anchor="mm")
-    else:
-        text(d,(160,79),"JR-CORE",32,GREEN,True,anchor="mm")
-        text(d,(160,114),"LABORATORY",11,MUTED,True,anchor="mm")
-        text(d,(160,145),"jrcore-edgeAI",18,FG,True,anchor="mm")
-    d.line((88,173,232,173),fill=LINE,width=1)
-    bar(d,60,197,200,p,GREEN)
-    text(d,(160,214),"DISPLAY TEST",10,MUTED,True,anchor="mm")
+    size=round(63+21*p)
+    paste_logo(im,logo,(W-size)//2,26+(84-size)//2,size,min(1,p*2))
+    text(d,(160,131),"jrcore-edgeAI",21,FG,True,anchor="mm")
+    text(d,(160,153),"MicroVision",13,TEAL,anchor="mm")
+    bar(d,47,190,226,p,GREEN)
+    text(d,(160,207),"STARTING  /  DEMO",10,MUTED,True,anchor="mm")
+    return im
+
+CHECKS=(("camera","Camera"),("chip","AI accelerator"),("lan","Ethernet"),("mic","Audio"),("power","Display"))
+def checks(step,logo,ready=False):
+    im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
+    paste_logo(im,logo,11,8,29)
+    text(d,(48,8),"jrcore-edgeAI",15,FG,True)
+    text(d,(48,26),"Startup diagnostics",10,MUTED)
+    tag(d,268,10,"DEMO",AMBER)
+    panel(d,(9,48,311,199))
+    for i,(ic,label) in enumerate(CHECKS):
+        y=57+i*28
+        icon(d,20,y+3,ic,TEAL)
+        text(d,(42,y+2),label,12,FG)
+        if i<step:
+            icon(d,231,y+3,"check",TEAL)
+            text(d,(299,y+3),"READY",10,TEAL,True,anchor="ra")
+        else:
+            text(d,(299,y+3),"WAIT",10,MUTED,anchor="ra")
+        if i<4:d.line((20,y+22,300,y+22),fill=LINE)
+    bar(d,10,211,300,step/len(CHECKS),GREEN)
+    text(d,(160,228),"SYSTEM READY" if ready else "INITIALIZING",11,TEAL if ready else MUTED,True,anchor="mm")
     return im
 
 def dashboard(elapsed=0,logo=None):
-    # All values below are deliberately simulated.
+    # The preview never reads engine state: every displayed value is simulated.
     im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
-    if logo:
-        icon=ImageOps.contain(logo,(23,23));im.paste(icon,(8,5+(23-icon.height)//2),icon)
-    else:
-        d.rounded_rectangle((8,10,14,25),2,fill=GREEN)
-    text(d,(37 if logo else 20,7),"jrcore-edgeAI",15,FG,True)
-    text(d,(313,9),"DEMO",10,AMBER,True,anchor="ra")
-    d.line((8,32,312,32),fill=LINE)
+    paste_logo(im,logo,8,5,26)
+    text(d,(41,6),"jrcore-edgeAI",15,FG,True)
+    text(d,(41,23),"MicroVision",9,MUTED)
+    tag(d,268,10,"DEMO",AMBER)
+    d.line((8,36,312,36),fill=LINE)
 
-    panel(d,(8,38,208,89))
-    text(d,(16,43),"PAIRING PIN",9,MUTED,True)
-    text(d,(16,55),"482 619",27,FG,True,True)
-    panel(d,(214,38,312,89))
-    d.ellipse((223,47,230,54),fill=TEAL)
-    text(d,(235,44),"LAN LINK",9,TEAL,True)
-    text(d,(223,59),"10.77.0.2",11,FG,True,True)
-    text(d,(223,74),"1 Gbps",9,MUTED)
+    panel(d,(8,41,207,91));panel(d,(213,41,312,91))
+    icon(d,16,48,"lock",TEAL)
+    text(d,(34,47),"PAIRING PIN",9,MUTED,True)
+    text(d,(16,58),"482 619",27,FG,True,True)
+    icon(d,220,47,"lan",TEAL)
+    text(d,(238,47),"LAN LINK",9,TEAL,True)
+    text(d,(221,63),"10.77.0.2",11,FG,True,True)
+    text(d,(221,78),"1 Gbps",9,MUTED)
 
     ai=14.9 if int(elapsed)%9 else 14.0
     cpu=24+round(3*math.sin(elapsed*.7));temp=42.5+round(.4*math.sin(elapsed*.2),1)
-    for x,label,value,unit,c in [(8,"CAPTURE","15.0","fps",GREEN),(111,"AI ENGINE",f"{ai:.1f}","fps",GREEN),(214,"CPU TEMP",f"{temp:.1f}","°C",TEAL)]:
-        panel(d,(x,95,x+98,152))
-        text(d,(x+8,101),label,9,MUTED,True)
-        text(d,(x+8,114),value,23,c,True)
-        text(d,(x+90,139),unit,9,MUTED,anchor="ra")
+    for x,ic,label,value,unit,c in [(8,"camera","CAPTURE","15.0","fps",TEAL),(111,"chip","AI ENGINE",f"{ai:.1f}","fps",TEAL),(214,"temp","TEMP",f"{temp:.1f}","°C",FG)]:
+        panel(d,(x,96,x+98,148))
+        icon(d,x+7,103,ic,TEAL)
+        text(d,(x+24,103),label,9,MUTED,True)
+        text(d,(x+7,116),value,22,c,True)
+        text(d,(x+90,135),unit,9,MUTED,anchor="ra")
 
-    text(d,(9,161),f"CPU {cpu:02d}%",10,FG,True)
-    bar(d,9,177,83,cpu/100,TEAL)
-    text(d,(107,161),"RAM 1.1 / 16 GB",10,FG,True)
-    bar(d,107,177,91,1.1/16,GREEN)
-    text(d,(216,158),"TX",9,TEAL,True)
-    text(d,(311,158),f"{24+math.sin(elapsed)*2:.1f} Mb/s",10,FG,False,True,"ra")
-    text(d,(216,173),"RX",9,MUTED,True)
-    text(d,(311,173),"0.08 Mb/s",10,FG,False,True,"ra")
+    # Slim channel strips for CPU, memory and network.
+    icon(d,9,155,"chip",MUTED);text(d,(26,155),f"CPU {cpu:02d}%",10,FG,True)
+    bar(d,9,175,83,cpu/100,TEAL)
+    icon(d,107,155,"ram",MUTED);text(d,(123,155),"RAM 1.1GB",10,FG,True)
+    bar(d,107,175,90,1.1/16,GREEN)
+    for y,label,rate,c in [(152,"TX",f"{24+math.sin(elapsed)*2:.1f}M",TEAL),(166,"RX","0.08M",TEAL)]:
+        d.rounded_rectangle((214,y,235,y+12),2,fill="#dcefe9")
+        text(d,(224,y+6),label,8,c,True,anchor="mm")
+        text(d,(311,y),rate+"b/s",10,FG,False,True,"ra")
 
-    d.line((8,190,312,190),fill=LINE)
-    text(d,(9,196),"AUDIO",9,MUTED,True)
+    # Mixer-style meter bridge: dark inset, not a dark dashboard.
+    d.rounded_rectangle((8,184,312,214),5,fill="#20312e")
+    icon(d,14,190,"mic","#b5cfbf")
+    text(d,(31,188),"IN",9,"#e2efea",True)
     level=10+int(4*math.sin(elapsed*3))
-    for i in range(18):
-        x=57+i*9
-        c=(GREEN if i<12 else AMBER if i<16 else RED) if i<level else LINE
-        d.rounded_rectangle((x,198,x+6,207),1,fill=c)
-    text(d,(312,196),"-18 dB",10,FG,False,True,"ra")
-    d.rounded_rectangle((8,215,84,234),4,fill="#312225")
-    d.ellipse((15,222,21,228),fill=RED)
-    text(d,(27,218),"REC",10,RED,True)
+    for i in range(19):
+        x=55+i*9
+        c=("#82cf51" if i<13 else "#e8b652" if i<17 else "#e96a65") if i<level else "#40534c"
+        d.rounded_rectangle((x,190,x+7,199),1,fill=c)
+    for x,s in [(55,"-60"),(112,"-30"),(170,"-12"),(224,"0")]:
+        text(d,(x,202),s,8,"#b7cdc4")
+    text(d,(305,188),"-18 dB",10,"#eff7ef",True,anchor="ra")
+    text(d,(305,201),"+6 dB",9,"#b7cdc4",anchor="ra")
+
+    d.rounded_rectangle((8,220,66,235),3,fill="#f6e2e1")
+    d.ellipse((14,225,19,230),fill=RED)
+    text(d,(25,222),"REC",9,RED,True)
     seconds=int(elapsed)+1480
-    text(d,(94,218),f"{seconds//3600:02d}:{seconds//60%60:02d}:{seconds%60:02d}",12,FG,True,True)
-    text(d,(312,220),"4K  /  HAILO-8",10,MUTED,True,anchor="ra")
+    text(d,(75,221),f"{seconds//3600:02d}:{seconds//60%60:02d}:{seconds%60:02d}",12,FG,True,True)
+    text(d,(312,222),"4K  /  HAILO-8",10,TEAL,True,anchor="ra")
     return im
 
 class TFT:
@@ -162,11 +223,13 @@ class TFT:
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--logo",type=Path,help="Optional transparent PNG logo")
-    p.add_argument("--preview-only",type=Path,help="Save dashboard PNG without hardware; also saves boot PNG")
+    p.add_argument("--preview-only",type=Path,help="Save dashboard, boot, startup and ready PNGs without hardware")
     args=p.parse_args();logo=load_logo(args.logo)
     if args.preview_only:
         dashboard(6,logo).save(args.preview_only)
         boot(1,logo).save(args.preview_only.with_name(args.preview_only.stem+"_boot.png"))
+        checks(3,logo).save(args.preview_only.with_name(args.preview_only.stem+"_checks.png"))
+        checks(5,logo,True).save(args.preview_only.with_name(args.preview_only.stem+"_ready.png"))
         return
     with TFT() as display:
         prev=None
@@ -174,6 +237,9 @@ def main():
             im=boot(step/12,logo);display.update(im,prev);prev=im
             time.sleep(.055)
         time.sleep(.35)
+        for step in range(6):
+            im=checks(step,logo,step==5);display.update(im,prev);prev=im
+            time.sleep(.4 if step<5 else 1.1)
         start=time.monotonic();prev=None
         while True:
             now=time.monotonic();im=dashboard(now-start,logo)
