@@ -1,6 +1,7 @@
 [Unit]
 Description=JR-CORE Laboratory MicroVision jrcore-edgeAI
-After=NetworkManager.service
+Wants=jrcore-tft.service
+After=NetworkManager.service jrcore-tft.service
 # A disconnected cable may temporarily prevent NetworkManager assigning the address.
 # Retry with a fixed backoff rather than permanently failing boot.
 StartLimitIntervalSec=0
@@ -14,7 +15,7 @@ Environment=JRCORE_OLED=off JRCORE_OLED_BUS=1 JRCORE_OLED_ADDRESS=0x3c
 EnvironmentFile=-/etc/jrcore-edgeai/service.env
 UMask=0077
 ExecStartPre=/usr/bin/python3 @EDGE_DIR@/wait_for_lan.py --interface eth0 --address 10.77.0.2 --seconds 30
-ExecStart=/usr/bin/python3 @EDGE_DIR@/main.py --host 10.77.0.2 --port 8000 --ai mesh --mesh-overlap --mesh-workers 2 --cv-threads 1 --detector-preprocess yuv --expression-experiment --expression-fps 3 --recording-enabled --record-buffer-mib 128 --archive-fps 10 --safe-shutdown --oled ${JRCORE_OLED} --oled-bus ${JRCORE_OLED_BUS} --oled-address ${JRCORE_OLED_ADDRESS}
+ExecStart=/usr/bin/python3 @EDGE_DIR@/main.py --host 10.77.0.2 --port 8000 --ai mesh --mesh-overlap --mesh-workers 2 --cv-threads 1 --detector-preprocess yuv --expression-experiment --expression-fps 3 --recording-enabled --record-buffer-mib 128 --archive-fps 10 --safe-shutdown --tft-status-file /run/jrcore-tft/status.json --oled ${JRCORE_OLED} --oled-bus ${JRCORE_OLED_BUS} --oled-address ${JRCORE_OLED_ADDRESS}
 Restart=on-failure
 RestartSec=15s
 TimeoutStartSec=45s
