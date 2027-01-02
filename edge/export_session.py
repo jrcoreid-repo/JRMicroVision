@@ -51,8 +51,8 @@ def expression_samples(rec,high):
     fresh=[(int(track),v) for track,v in rec["data"].get("results",{}).items() if v["frame_id"]>high]
     return sorted(fresh,key=lambda x:x[1]["frame_id"])
 
-def export_csv(session,progress=None):
-    session=Path(session);m=read_manifest(session)
+def export_csv(session,progress=None,part_source=None,manifest=None):
+    session=Path(session);m=manifest if manifest is not None else read_manifest(session)
     dest=session/"data";temp=session/"data.partial"
     if dest.exists():return dest
     temp.mkdir()  # leave partial on error, never overwrite
@@ -80,9 +80,9 @@ def export_csv(session,progress=None):
         gaps=writer("history_gaps.csv",["part","first_missing_event","last_missing_event","received_utc"])
         detections=writer("observations.csv",BASE+["pose_count","face_count","mesh_accepted","source_id_gap"])
         high=0
-        session_parts=parts(session,m);read_count=0
+        session_parts=part_source() if part_source else parts(session,m);read_count=0
         for part_index,p in enumerate(session_parts,1):
-            if progress:progress(f"Segment {part_index}/{len(session_parts)} · reading metadata")
+            if progress:progress(f"Segment {part_index} · reading metadata")
             for filename,output in (("frames.csv",frames),("preview_frames.csv",preview_frames)):
                 if output is None or not (p/filename).exists():continue
                 with (p/filename).open(encoding="utf-8",newline="") as f:
@@ -90,7 +90,9 @@ def export_csv(session,progress=None):
                         if r[0]!="event_id":output.writerow([p.name]+r)
             for rec in events(p):
                 read_count+=1
-                if progress and read_count%256==0:progress(f"Segment {part_index}/{len(session_parts)} · {read_count:,} metadata events read")
+                if read_count%256==0:
+                    if part_source and shutil.disk_usage(session).free<2*1024**3:raise OSError("Disk reserve reached during CSV export")
+                    if progress:progress(f"Segment {part_index} · {read_count:,} metadata events read")
                 if rec["kind"]=="history_gap":
                     gaps.writerow([p.name,rec["first_missing"],rec["last_missing"],rec["received_utc"]]);continue
                 kind=rec["kind"];d=rec["data"]
@@ -315,7 +317,7 @@ def crop_bounds(box,width,height,min_px=64):
     y2=max(0,min(height,math.ceil(box[3]*height)))
     return (x1,y1,x2,y2) if min(x2-x1,y2-y1)>=min_px else None
 
-def export_face_samples(session,progress=None):
+def export_face_samples(session,progress=None,part_source=None,manifest=None):
     """Opt-in photos from exact clean 4K frames, sampled globally in sensor time.
 
     No recognition, emotion labeling or cross-session matching. One interval
@@ -323,7 +325,7 @@ def export_face_samples(session,progress=None):
     when no valid matched observation exists. No full-session image buffer.
     """
     from PIL import Image
-    session=Path(session);m=read_manifest(session)
+    session=Path(session);m=manifest if manifest is not None else read_manifest(session)
     choices=m.get("outputs",{})
     interval=choices.get("face_sample_seconds",0)
     if choices.get("face_sample_consent") is not True or type(interval) is not int or not 5<=interval<=300:
@@ -332,21 +334,21 @@ def export_face_samples(session,progress=None):
     if dest.exists():
         with (dest/"summary.json").open(encoding="utf-8") as f:return json.load(f)
     temp.mkdir()
-    matcher=MatchStream(all_events(session,m,"analysis"))
+    matcher=MatchStream((rec for p in part_source() for rec in events(p,"analysis")) if part_source else all_events(session,m,"analysis"))
     next_due=None;counts=dict(samples=0,ticks=0,eligible_video_frames=0,matched_frames=0,unmatched_frames=0,detected_boxes=0,small_or_invalid_boxes=0,interval_seconds=interval,min_source_px=64,max_saved_edge_px=512)
     with (temp/"index.csv").open("x",encoding="utf-8",newline="") as log:
         writer=csv.writer(log)
         writer.writerow(["part","frame_id","sensor_ns","face_index","track_id","detection_score","x1_px","y1_px","x2_px","y2_px",
                          "saved_width","saved_height","file"])
-        session_parts=parts(session,m);scanned=0
+        session_parts=part_source() if part_source else parts(session,m);scanned=0
         for part_index,part in enumerate(session_parts,1):
-            if progress:progress(f"Segment {part_index}/{len(session_parts)} · finding matched face crops")
+            if progress:progress(f"Segment {part_index} · finding matched face crops")
             clean=part/"clean_4k.mkv"
             if not clean.exists():continue
             with clean.open("rb") as src,(part/"frames.csv").open(encoding="utf-8",newline="") as frames:
                 for row in csv.DictReader(frames):
                     scanned+=1
-                    if progress and scanned%100==0:progress(f"Segment {part_index}/{len(session_parts)} · {scanned:,} frames checked · {counts['samples']:,} crops saved")
+                    if progress and scanned%100==0:progress(f"Segment {part_index} · {scanned:,} frames checked · {counts['samples']:,} crops saved")
                     ts=int(row["sensor_ns"]);seq=int(row["frame_id"])
                     if next_due is not None and ts<next_due:continue
                     counts["eligible_video_frames"]+=1
@@ -360,7 +362,7 @@ def export_face_samples(session,progress=None):
                     counts["small_or_invalid_boxes"]+=sum(box is None for _,_,box in candidates)
                     candidates=[(i,f,box) for i,f,box in candidates if box is not None]
                     if not candidates:continue
-                    if shutil.disk_usage(session).free<512*1024**2:raise OSError("Disk reserve reached during face photo export")
+                    if shutil.disk_usage(session).free<(2*1024**3 if part_source else 512*1024**2):raise OSError("Disk reserve reached during face photo export")
                     next_due=ts+interval*1_000_000_000;counts["ticks"]+=1
                     src.seek(int(row["jpeg_offset"]));jpeg=src.read(int(row["jpeg_bytes"]))
                     with Image.open(io.BytesIO(jpeg)) as original:
