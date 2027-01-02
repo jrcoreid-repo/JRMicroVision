@@ -2,7 +2,7 @@ import hashlib
 import time
 import unittest
 from pathlib import Path
-from qt_compat import Qt,QtWidgets,QtGui
+from qt_compat import Qt,QtWidgets,QtGui,QtCore
 from app import Window,RecordingDialog,SavingDialog
 import brand
 import standby_brand
@@ -149,15 +149,30 @@ class LayoutTests(unittest.TestCase):
     def test_saving_popup_blocks_close_and_shows_real_result(self):
         w=Window("http://10.77.0.2:8000",Path.home());w.timer.stop();w.show()
         popup=SavingDialog(w);popup.show()
+        self.assertTrue(callable(popup.done))
+        results=[]
+        popup.finished.connect(results.append)
         popup.refresh({"state":"sampling","raw_saved":True,"csv_saved":True,"crop_detail":"Segment 2 · 24 crops saved"},"00:03",True)
         self.settle()
         self.assertTrue(popup.isVisible())
-        self.assertFalse(popup.done.isEnabled())
+        self.assertFalse(popup.done_button.isEnabled())
         self.assertIn("Please do not close",popup.subtitle.text())
         self.assertEqual(popup.rows["raw"][0].text(),"Saved")
         self.assertEqual(popup.rows["crop"][0].text(),"Processing…")
         popup.reject();popup.close();self.assertTrue(popup.isVisible())
-        popup.refresh({"state":"complete","message":"Session saved","raw_saved":True,"csv_saved":True,"face_samples":24},"00:04",True)
-        self.assertTrue(popup.done.isEnabled())
+        popup.refresh({"state":"complete","message":"Session saved","raw_saved":True,"csv_saved":True,"csv_detail":"Finalizing CSV files","face_samples":24},"00:04",True)
+        self.assertTrue(popup.done_button.isEnabled())
         self.assertEqual(popup.rows["crop"][1].text(),"24 crops saved")
-        popup.accept();self.assertFalse(popup.isVisible());w.close()
+        self.assertEqual(popup.rows["csv"][1].text(),"Time-series logs saved")
+        popup.done_button.click()
+        self.assertFalse(popup.isVisible())
+        self.assertEqual(results,[QtWidgets.QDialog.Accepted])
+        for close_method in ("escape","close"):
+            popup=SavingDialog(w);popup.show()
+            popup.refresh({"state":"error","message":"Disk full"},"00:05",False)
+            if close_method=="escape":
+                event=QtGui.QKeyEvent(QtCore.QEvent.KeyPress,Qt.Key_Escape,Qt.NoModifier)
+                self.app.sendEvent(popup,event)
+            else:popup.close()
+            self.assertFalse(popup.isVisible())
+        w.close()
