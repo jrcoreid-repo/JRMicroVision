@@ -1,0 +1,21 @@
+[Unit]
+Description=JR-CORE MicroVision TFT display
+Before=jrcore-edgeai.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=@OPERATOR@
+WorkingDirectory=@EDGE_DIR@
+Environment=PYTHONUNBUFFERED=1
+RuntimeDirectory=jrcore-tft
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+UMask=0077
+ExecStart=/usr/bin/python3 @EDGE_DIR@/tft_live.py
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=5s
+
+[Install]
+WantedBy=multi-user.target
