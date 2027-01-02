@@ -141,8 +141,9 @@ class BoundedHTTP(ThreadingHTTPServer):
         finally: self.limit.release()
 
 
-def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,record_gate=None,display_status=None,camera_commands=None,camera_state=None):
+def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,record_gate=None,display_status=None,camera_commands=None,camera_state=None,audio=None):
     cache=Cache()
+    audio_latest=None;audio_at=0.;audio_seq=0;audio_poll=0.
     camera_pending=0
     history=RecordHistory(cfg.record_buffer_mib*1024*1024) if cfg.recording_enabled else None
     lease=Lease(record_gate) if history is not None else None
@@ -316,6 +317,14 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                 # Allow local Pi diagnostics only, never remote live data without pairing.
                 if self.client_address[0] not in (cfg.host,"127.0.0.1"):
                     return self.respond(401,b"pair laptop first","text/plain")
+            if uri.path=="/audio":
+                # The waveform is derived from live microphone samples; require paired authorization.
+                if not self.authorized() and self.client_address[0] not in (cfg.host,"127.0.0.1"):
+                    return self.respond(401,b"pair laptop first","text/plain")
+                with cache.cv:
+                    value=audio_latest if audio_latest is not None and time.monotonic()-audio_at<.8 else {"state":"waiting" if audio is not None else "off"}
+                    data=encode_json(value)
+                return self.respond(200,data,"application/json")
             if uri.path=="/status":
                 with cache.cv: data=encode_json(cache.status)
                 return self.respond(200,data,"application/json")
@@ -382,6 +391,16 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                 if any(items): cache.cv.notify_all()
             health.update(elapsed=time.monotonic()-start)
             now=time.monotonic()
+            if audio is not None and now-audio_poll>=.05:
+                audio_poll=now
+                item=audio.get(audio_seq)
+                if item:
+                    audio_seq=item[0]
+                    try:
+                        value=json.loads(item[2])
+                        if isinstance(value,dict):
+                            with cache.cv:audio_latest=value;audio_at=now
+                    except (ValueError,TypeError):pass
             if now-last_status>=1:
                 if expression is not None and history is None:
                     expr=expression.get(expr_last)
@@ -407,7 +426,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                     system["cpu_avg_30_samples"]=round(sum(cpu_history)/len(cpu_history),1)
                     system["cpu_peak_30_samples"]=round(max(cpu_history),1)
                 with cache.cv:
-                    cache.status=dict(version="edge-v0.6.5",camera=read_state(camera_state),safe_shutdown=poweroff.enabled,recording_enabled=history is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive and (lease is None or lease.active()),archive_fps=cfg.archive_fps,archive_backend=cfg.archive_jpeg_backend,recording_active=lease.active() if lease else False,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
+                    cache.status=dict(version="edge-v0.6.5",camera=read_state(camera_state),safe_shutdown=poweroff.enabled,recording_enabled=history is not None,audio_enabled=audio is not None,expression_enabled=expression is not None,expression=expr_latest,sample_monotonic_s=now,ai_pacing=cfg.ai_pacing,detector_preprocess=cfg.detector_preprocess,face_grid=cfg.face_grid,mock=cfg.mock,ai=cfg.ai,archive_enabled=not cfg.no_archive and (lease is None or lease.active()),archive_fps=cfg.archive_fps,archive_backend=cfg.archive_jpeg_backend,recording_active=lease.active() if lease else False,mesh_preprocess=cfg.mesh_preprocess if cfg.ai=="mesh" else None,mesh_overlap=cfg.mesh_overlap,mesh_workers=cfg.mesh_workers if cfg.mesh_overlap else 0,
                         resolution=[cfg.width,cfg.height],preview=[cfg.preview_width,cfg.preview_height],
                         stages=snap,system=system,paired_frame=cache.pair[0][0] if cache.pair else None,
                         analysis=cache.analysis_summary)
@@ -433,7 +452,8 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                                 capture=snap["capture"].get("fps"),ai=snap.get("hailo",{}).get("fps"),
                                 ram=system.get("ram_used_mib"),ram_total=system.get("ram_total_mib"),
                                 ethernet=system.get("ethernet",{}),resolution=[cfg.width,cfg.height],
-                                fps=cfg.fps,ai_mode=cfg.ai,mock=cfg.mock))
+                                fps=cfg.fps,ai_mode=cfg.ai,mock=cfg.mock,
+                                audio=dict(level_db=audio_latest.get("rms_dbfs"),state="live") if audio_latest and audio_latest.get("state")=="live" and now-audio_at<.8 else {}))
                 if display_status is not None:
                     display_seq+=1
                     compact=dict(recording=cache.status["recording_active"],temp=system.get("temperature_c"),
