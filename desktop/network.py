@@ -121,7 +121,7 @@ class Receiver:
     def __init__(self,client):
         # Keep recorder lease/cursor in its own client.
         self.client=EdgeClient(client.url,client.token,getattr(client,"activity",None))
-        self.latest=Latest();self.status=Latest();self.motion=Latest();self.health=Latest()
+        self.latest=Latest();self.status=Latest();self.motion=Latest();self.audio=Latest();self.health=Latest()
         self.stop=threading.Event();self.heat=threading.Event()
         self.threads=[threading.Thread(target=self.video,daemon=True,name="video-rx"),
                       threading.Thread(target=self.aux,daemon=True,name="metadata-rx")]
@@ -160,15 +160,23 @@ class Receiver:
                 self.latest.clear();self.health.put(("stale",str(exc)[:100]));after=0
                 self.stop.wait(.4)
     def aux(self):
-        status_due=0.;motion_due=0.
+        status_due=0.;motion_due=0.;audio_due=0.;audio_enabled=False
         while not self.stop.is_set():
             now=time.monotonic()
             try:
                 if now>=status_due:
                     data=self.client.get("/status",2*1024*1024)
                     value=json.loads(data)
-                    if isinstance(value,dict):self.status.put((value,time.monotonic()))
+                    if isinstance(value,dict):
+                        self.status.put((value,time.monotonic()));audio_enabled=value.get("audio_enabled") is True
                     status_due=now+1
+                if audio_enabled and now>=audio_due:
+                    data=self.client.get("/audio",32*1024)
+                    value=json.loads(data)
+                    if isinstance(value,dict) and value.get("state")=="live":self.audio.put((value,time.monotonic()))
+                    else:self.audio.clear()
+                    audio_due=now+.1
+                elif not audio_enabled and self.audio.get()[1] is not None:self.audio.clear()
                 if self.heat.is_set() and now>=motion_due:
                     data=self.client.get("/motion",512*1024)
                     value=json.loads(data)
