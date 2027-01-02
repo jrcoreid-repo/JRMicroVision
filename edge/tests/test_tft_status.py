@@ -46,3 +46,24 @@ class TFTStatusTests(unittest.TestCase):
         self.assertEqual(t.update(a,None),153600)
         self.assertEqual(t.update(a,a),0)
         self.assertGreater(t.update(b,a),0)
+
+    def test_recording_pulse_follows_fresh_lease_clock(self):
+        try:
+            from tft_preview import dashboard,load_logo
+            from tft_live import live_state
+        except ImportError:self.skipTest("Pillow/Numpy unavailable")
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"status.json";logo=load_logo()
+            start=time.monotonic()
+            self.assertTrue(publish(p,"live",dict(recording=True,record_since=start)))
+            def frame(offset):
+                return dashboard(logo=logo,data=live_state(p,start+offset))
+            red,white=frame(.1),frame(1.1)
+            self.assertEqual(red.getpixel((0,0)),(194,22,45))
+            self.assertEqual(frame(2.1).getpixel((0,0)),red.getpixel((0,0)))
+            self.assertEqual(white.getpixel((12,60)),(255,255,255))
+            self.assertNotEqual(red.getpixel((12,60)),white.getpixel((12,60)))
+            self.assertEqual(red.crop((13,184,308,215)).tobytes(),white.crop((13,184,308,215)).tobytes())
+            self.assertEqual(frame(6.1).getpixel((0,0)),white.getpixel((0,0)))
+            self.assertTrue(publish(p,"live",dict(recording=False,record_since=None)))
+            self.assertEqual(frame(2.1).getpixel((0,0)),white.getpixel((0,0)))
