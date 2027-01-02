@@ -179,7 +179,7 @@ def dashboard(elapsed=0,logo=None,data=None):
         d.rounded_rectangle((x,190,x+7,199),1,fill=c)
     for x,s in [(55,"-60"),(112,"-30"),(170,"-12"),(224,"0")]:
         text(d,(x,202),s,8,"#b7cdc4")
-    text(d,(305,188),f"{db:+.0f} dB" if number(db) else "NO AUDIO",10,"#eff7ef",True,anchor="ra")
+    text(d,(305,188),f"{db:+.0f} dB" if number(db) else "SILENT" if audio.get("state")=="live" else "NO AUDIO",10,"#eff7ef",True,anchor="ra")
     text(d,(305,201),f"{gain:+.0f} dB" if number(gain) else "--",9,"#b7cdc4",anchor="ra")
 
     d.rounded_rectangle((8,220,66,235),3,fill="#f6e2e1" if recording else "#dcefe9")
