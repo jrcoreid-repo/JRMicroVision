@@ -221,7 +221,7 @@ class EdgeClient:
         except Exception:
             self.conn.close();self.conn=None;raise
 
-def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3,outputs=None):
+def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3,outputs=None,on_commit=None):
     """Start at a fresh cursor; never write pre-start buffered events.
     Single disk writer, no accumulating laptop queue. Fail on source restart.
     """
@@ -231,11 +231,11 @@ def record(client,root,segment_seconds,stop,progress,min_free_bytes=2*1024**3,ou
         raise OSError("Insufficient free disk space")
     try:
         info=(client.begin(archive_preview=(outputs or {}).get("archive_preview",True)) if isinstance(client,EdgeClient) else client.begin() if hasattr(client,"begin") else client.info())
-        return _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,info)
+        return _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,info,on_commit)
     finally:
         if hasattr(client,"finish"):client.finish()
 
-def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,info):
+def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,info,on_commit=None):
     outputs=dict(outputs or {})
     if outputs.get("require_preview") and not info.get("preview_resolution"):
         raise ValueError("Update jrcore-edgeAI to v0.5.1 or later for the preview archive")
@@ -249,6 +249,7 @@ def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,inf
     frame_floor=max(info.get("preview_frame",0),*(info["sources"].get(k,0) for k in ("video","preview","analysis","motion")))
     manifest["start_frame_floor"]=frame_floor
     mp=folder/"session.json";atomic_json(mp,manifest)
+    if on_commit:on_commit(folder,manifest)
     first_clock=None;bucket=None;seg=None;last_clock=None;last_check=0
     failed_at=None;last_receive=time.monotonic()
     progress(dict(state="recording",session_id=session_id,folder=str(folder),frames=0,parts=0,bytes=0,history_missing=0,start_frame_floor=frame_floor))
@@ -307,6 +308,7 @@ def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,inf
             if seg is None or current!=bucket:
                 if seg is not None:
                     manifest["parts"].append(seg.close());seg=None;atomic_json(mp,manifest)
+                    if on_commit:on_commit(folder,manifest)
                 bucket=current;seg=Segment(folder,len(manifest["parts"])+1,info)
             if hdr["event_id"]>cursor+1:
                 seg.gap(cursor+1,hdr["event_id"]-1)
@@ -350,4 +352,5 @@ def _record(client,root,segment_seconds,stop,progress,min_free_bytes,outputs,inf
     finally:
         manifest["ended_utc"]=utc()
         atomic_json(mp,manifest)
+        if on_commit and manifest["state"]=="complete":on_commit(folder,manifest)
     return folder
