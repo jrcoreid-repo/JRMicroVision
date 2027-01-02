@@ -3,7 +3,7 @@ import time
 import unittest
 from pathlib import Path
 from qt_compat import Qt,QtWidgets,QtGui
-from app import Window,RecordingDialog
+from app import Window,RecordingDialog,SavingDialog
 import brand
 import standby_brand
 from types import SimpleNamespace
@@ -145,3 +145,19 @@ class LayoutTests(unittest.TestCase):
             dialog.face_consent.setChecked(False)
             self.assertEqual(dialog.options().face_interval,0)
         dialog.close()
+
+    def test_saving_popup_blocks_close_and_shows_real_result(self):
+        w=Window("http://10.77.0.2:8000",Path.home());w.timer.stop();w.show()
+        popup=SavingDialog(w);popup.show()
+        popup.refresh({"state":"sampling","raw_saved":True,"csv_saved":True,"crop_detail":"Segment 2 · 24 crops saved"},"00:03",True)
+        self.settle()
+        self.assertTrue(popup.isVisible())
+        self.assertFalse(popup.done.isEnabled())
+        self.assertIn("Please do not close",popup.subtitle.text())
+        self.assertEqual(popup.rows["raw"][0].text(),"Saved")
+        self.assertEqual(popup.rows["crop"][0].text(),"Processing…")
+        popup.reject();popup.close();self.assertTrue(popup.isVisible())
+        popup.refresh({"state":"complete","message":"Session saved","raw_saved":True,"csv_saved":True,"face_samples":24},"00:04",True)
+        self.assertTrue(popup.done.isEnabled())
+        self.assertEqual(popup.rows["crop"][1].text(),"24 crops saved")
+        popup.accept();self.assertFalse(popup.isVisible());w.close()
