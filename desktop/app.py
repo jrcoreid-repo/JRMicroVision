@@ -579,6 +579,10 @@ class Window(W.QMainWindow):
         if self.receiver and self.renderer:
             _,h=self.receiver.health.get();_,s=self.receiver.status.get()
             if s:self.status=s[0]
+            audio_feed=getattr(self.receiver,"audio",None)
+            if audio_feed is not None:
+                _,audio_sample=audio_feed.get()
+                self.audio_panel.set_snapshot(audio_sample[0] if audio_sample and now-audio_sample[1]<.8 else None)
             seq,frame=self.renderer.output.get()
             live=bool(frame and now-frame.decoded.packet.received_at<2.5 and h and h[0]=="live")
             if live and (seq!=self.last_render_seq or self.frame is None):
