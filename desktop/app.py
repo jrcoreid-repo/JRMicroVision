@@ -157,7 +157,7 @@ class RecordingDialog(W.QDialog):
         form.addRow("Save folder",rootrow)
         self.split=W.QComboBox()
         for name,n in (("1 minute",60),("5 minutes",300),("10 minutes",600),("15 minutes",900)):self.split.addItem(name,n)
-        self.split.setCurrentIndex(1);form.addRow("Segment every",self.split)
+        self.split.setCurrentIndex(0);form.addRow("Segment every",self.split)
         try:import PIL;has_pillow=True
         except ImportError:has_pillow=False
         self.face_consent=W.QCheckBox("Save face crop dataset (separate consent confirmed)")
@@ -173,7 +173,7 @@ class RecordingDialog(W.QDialog):
         self.consent=W.QCheckBox("Participants consented to research recording")
         layout.addWidget(self.consent);layout.addWidget(self.face_consent)
         crop_row=W.QHBoxLayout();crop_row.addWidget(label("Face crop interval"));crop_row.addWidget(self.photos);crop_row.addStretch();layout.addLayout(crop_row)
-        crop_note=label("Crops are exported after Stop from matched original frames. Files are identifiable research data.","muted");crop_note.setWordWrap(True);layout.addWidget(crop_note)
+        crop_note=label("CSV and opted-in crops process in the background as segments close. Files are identifiable research data.","muted");crop_note.setWordWrap(True);layout.addWidget(crop_note)
         note=label("Files stay on this laptop. Model scores are experimental visual categories, not measurements of internal emotion or student performance.","muted");note.setWordWrap(True);layout.addWidget(note)
         controls=W.QDialogButtonBox(W.QDialogButtonBox.Ok|W.QDialogButtonBox.Cancel);controls.button(W.QDialogButtonBox.Ok).setText("Start recording")
         controls.accepted.connect(self.validate);controls.rejected.connect(self.reject);layout.addWidget(controls)
@@ -187,12 +187,62 @@ class RecordingDialog(W.QDialog):
     def options(self):
         return Options(Path(self.path.text()).expanduser().resolve(),self.split.currentData(),face_interval=self.photos.currentData() if self.face_consent.isChecked() else 0)
 
+class SavingDialog(W.QDialog):
+    """Non-blocking modal finalization display; all data comes from recorder."""
+    def __init__(self,parent):
+        super().__init__(parent)
+        self.setWindowTitle("MicroVision · Saving session")
+        self.setWindowModality(Qt.WindowModal);self.setMinimumWidth(490)
+        self.finished=False
+        layout=W.QVBoxLayout(self);layout.setContentsMargins(24,22,24,20);layout.setSpacing(12)
+        self.title=label("Saving research session","title");layout.addWidget(self.title)
+        self.subtitle=label("Please do not close the software until saving is complete.","muted")
+        self.subtitle.setWordWrap(True);layout.addWidget(self.subtitle)
+        self.progress=W.QProgressBar();self.progress.setRange(0,0);self.progress.setTextVisible(False);self.progress.setFixedHeight(7);layout.addWidget(self.progress)
+        self.rows={}
+        for key,name in (("raw","Source video"),("csv","Time-series CSV"),("crop","Face crops")):
+            row=W.QHBoxLayout();row.setSpacing(12)
+            row.addWidget(label(name,"section"));row.addStretch(1)
+            status=label("Waiting","muted");row.addWidget(status);layout.addLayout(row)
+            detail=label("","muted");detail.setWordWrap(True);layout.addWidget(detail)
+            self.rows[key]=(status,detail)
+        self.summary=label("","muted");self.summary.setWordWrap(True);layout.addWidget(self.summary)
+        actions=W.QHBoxLayout();actions.addStretch(1)
+        self.folder=button("Open session folder",icon="folder");self.folder.clicked.connect(parent.show_folder);actions.addWidget(self.folder);self.folder.hide()
+        self.done=button("Done","primary");self.done.clicked.connect(self.accept);self.done.setEnabled(False);actions.addWidget(self.done)
+        layout.addLayout(actions)
+    def refresh(self,state,elapsed,crop_enabled):
+        mode=state.get("state");self.finished=mode in ("complete","error")
+        success=mode=="complete" and state.get("message")=="Session saved"
+        self.title.setText("Session saved" if success else "Review session" if self.finished else "Saving research session")
+        self.subtitle.setText("All requested files have been finalized." if success else
+                              "Check the result below and review the session folder." if self.finished else
+                              "Please do not close the software until saving is complete.")
+        self.progress.setVisible(not self.finished)
+        raw=bool(state.get("raw_saved"));csv=bool(state.get("csv_saved") or state.get("csv_done"))
+        crop=state.get("face_samples") is not None or state.get("crop_done")
+        for key,complete,active,detail in (
+            ("raw",raw,mode in ("stopping","saving"),f"{state.get('frames',0):,} source frames"+(f" · {state['remaining_events']:,} buffered events remaining" if mode=="stopping" and type(state.get("remaining_events")) is int else "")),
+            ("csv",csv,mode=="exporting" or bool(state.get("csv_detail")),state.get("csv_detail") or (state.get("detail","") if mode=="exporting" else "")),
+            ("crop",crop,mode=="sampling" or bool(state.get("crop_detail")),f"{state['face_samples']:,} crops saved" if state.get("face_samples") is not None else state.get("crop_detail") or (state.get("detail","") if mode=="sampling" else ""))):
+            status,desc=self.rows[key];enabled=key!="crop" or crop_enabled
+            status.setText("Not requested" if not enabled else "Saved" if complete else "Failed" if state.get(key+"_failed") else "Not completed" if self.finished else "Processing…" if active else "Waiting")
+            status.setStyleSheet("color:#168675;font-weight:600;" if complete else "color:#65767c;")
+            desc.setText(detail if enabled else "");desc.setVisible(bool(enabled and detail))
+        self.summary.setText((state.get("message","") if self.finished else "Finalizing on this computer. Rendering is a separate task.")+("  ·  "+elapsed if elapsed else ""))
+        self.done.setEnabled(self.finished);self.folder.setVisible(bool(self.finished and state.get("folder")))
+    def reject(self):
+        if self.finished:super().reject()
+    def closeEvent(self,event):
+        if not self.finished:event.ignore()
+        else:super().closeEvent(event)
+
 class Window(W.QMainWindow):
     def __init__(self,url,root):
         super().__init__();self.setWindowTitle("JR-CORE MicroVision v"+VERSION);self.resize(1360,820);self.setMinimumSize(820,580)
         self.root=root;self.client=None;self.pair_job=None;self.receiver=None;self.renderer=None;self.recorder=None
         self.last_render_seq=-1;self.last_painted=None;self.frame=None;self.status={};self.cards_at=0.;self.had_live_link=False
-        self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None;self._feedback_dismissed=None;self._feedback_tone=None
+        self.fs_dialog=None;self.fs_video=None;self._session_notice_key=None;self._feedback_dismissed=None;self._feedback_tone=None;self.saving_dialog=None;self._saving_dialog_for=None
         self.safe_shutdown=False;self.shutdown_waiting=False;self.shutdown_job=None;self.camera_controls=False;self.camera_dialog=None;self.analysis_dialog=None;self.audio_dialog=None
         self.traffic=None;self.traffic_pulses={k:TrafficPulse() for k in ("tx","rx")};self.traffic_lamps={};self.traffic_on={};self.net_sample_key=None;self.net_sample_at=0.
         self.presented=deque(maxlen=120);self.render_times=deque(maxlen=120);self.closing=False
@@ -501,7 +551,7 @@ class Window(W.QMainWindow):
             elif mode in ("exporting","sampling","rendering"):
                 prefix=("Source video and CSV saved" if state.get("raw_saved") and state.get("csv_saved") else
                         "Source video saved" if state.get("raw_saved") else "CSV logs saved" if state.get("csv_saved") else "")
-                detail=" · ".join(filter(None,(prefix,detail)))
+                detail=" · ".join(filter(None,(prefix,state.get("csv_detail" if mode=="exporting" else "crop_detail") or detail)))
         elif mode=="complete":
             success=state.get("message")=="Session saved"
             tone="success" if success else "warning"
@@ -535,6 +585,14 @@ class Window(W.QMainWindow):
         self.feedback_progress.setVisible(finalizing)
         self.open_folder.setVisible(bool(terminal and folder));self.dismiss_feedback.setVisible(terminal)
         self.session_feedback.show()
+        if self.recorder and (finalizing or terminal):
+            if self._saving_dialog_for is not self.recorder:
+                if self.saving_dialog:self.saving_dialog.deleteLater()
+                if self.fs_dialog:self.fs_dialog.close()
+                self.saving_dialog=SavingDialog(self);self._saving_dialog_for=self.recorder
+                self.saving_dialog.refresh(state,elapsed_text,bool(self.recorder.options.face_interval))
+                self.saving_dialog.show()
+            else:self.saving_dialog.refresh(state,elapsed_text,bool(self.recorder.options.face_interval))
     def painted(self,frame):
         # Count actual unique displayed frame IDs, not paint events or timer ticks.
         pkt=frame.decoded.packet;key=(pkt.frame_id,pkt.sensor_ns)
@@ -637,6 +695,9 @@ class Window(W.QMainWindow):
             short={"stopping":"FINALIZING","saving":"SAVING","exporting":"EXPORTING CSV","sampling":"FACE CROPS","rendering":"RENDERING MP4",
                    "complete":"SAVED" if state.get("message")=="Session saved" else "CHECK SESSION","error":"ERROR"}.get(mode,str(mode).upper())
             self.session_label.setText(f"{short} · {state.get('frames',0)} source frames · {state.get('history_missing',0)} gaps"+(f" · {photos} crops" if photos is not None else ""))
+            if mode=="recording":
+                details=[state.get(k) for k in ("csv_detail","crop_detail") if state.get(k)]
+                if details:self.session_label.setToolTip("Background export · "+" · ".join(details))
             notice_key=(mode,state.get("message"),state.get("folder"))
             if notice_key!=self._session_notice_key:
                 self._session_notice_key=notice_key
@@ -645,12 +706,15 @@ class Window(W.QMainWindow):
                 elif mode in FINALIZING:
                     self.notice.setText("Finalizing session on this laptop. Please wait before starting another recording.")
         self.poll_shutdown(busy)
-        if self.closing and not busy:self.close()
+        if self.closing and not busy:
+            if self.recorder and self.recorder.snapshot().get("message")!="Session saved":
+                self.closing=False
+            else:self.close()
     def closeEvent(self,event):
         if self.shutdown_waiting or self.shutdown_job or self.camera_dialog or self.analysis_dialog or self.audio_dialog:
             event.ignore();return
         if self.recorder and self.recorder.thread.is_alive():
-            if not self.closing:
+            if not self.closing and self.recorder.snapshot().get("state") not in FINALIZING:
                 answer=W.QMessageBox.question(self,"Close MicroVision","Finish this recording and close MicroVision?",W.QMessageBox.Yes|W.QMessageBox.No,W.QMessageBox.No)
                 if answer==W.QMessageBox.Yes:
                     self.closing=True;self.record_stop();self.notice.setText("Finalizing recording before close…")
