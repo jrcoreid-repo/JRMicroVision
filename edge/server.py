@@ -12,6 +12,7 @@ from shared import encode_json
 from record_protocol import RecordHistory,event_header
 from session_control import Pairing,Lease,Poweroff
 from camera_control import read_state,parse_command
+from tft_status import publish as publish_tft
 
 
 def cpu_ticks():
@@ -228,6 +229,8 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                     if result=="failed":
                         with cache.cv:poweroff.pending=False
                         return self.respond(503,b"Poweroff helper unavailable; install/check service","text/plain")
+                    with cache.cv:
+                        publish_tft(getattr(cfg,"tft_status_file",None),"shutdown" if result=="queued" else "shutdown_unknown")
                     # If the helper was queued, acknowledge before requesting coordinated
                     # worker exit. On uncertain timeout fail closed: no new recording.
                     try:
@@ -349,6 +352,7 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
     ethernet=EthernetTraffic(mock=cfg.mock)
     expr_latest=None;expr_last=0;status_seq=0;display_seq=0
     stage_history=deque(maxlen=31)
+    record_since=None;last_lease=None
     try:
         while not stop.is_set():
             start=time.monotonic()
@@ -416,6 +420,20 @@ def serve(cfg,stop,preview,archive,results,motion,stats,health,expression=None,r
                         record_status["record_buffer"]=history.snapshot()
                         history.publish("telemetry",status_seq,None,encode_json(record_status))
                         cache.cv.notify_all()
+                if getattr(cfg,"tft_status_file",None):
+                    with cache.cv:
+                        if not poweroff.pending:
+                            current_lease=lease.id if lease and lease.active() else None
+                            if current_lease!=last_lease:
+                                record_since=now if current_lease else None
+                                last_lease=current_lease
+                            publish_tft(cfg.tft_status_file,"live",dict(pin=cfg.record_pin,host=cfg.host,
+                                recording=current_lease is not None,record_since=record_since,
+                                temp=system.get("temperature_c"),cpu=system.get("cpu_avg_30_samples"),
+                                capture=snap["capture"].get("fps"),ai=snap.get("hailo",{}).get("fps"),
+                                ram=system.get("ram_used_mib"),ram_total=system.get("ram_total_mib"),
+                                ethernet=system.get("ethernet",{}),resolution=[cfg.width,cfg.height],
+                                fps=cfg.fps,ai_mode=cfg.ai,mock=cfg.mock))
                 if display_status is not None:
                     display_seq+=1
                     compact=dict(recording=cache.status["recording_active"],temp=system.get("temperature_c"),
