@@ -31,8 +31,10 @@ installed. It remains compatible with existing jrcore-edgeAI v0.6.x devices.
 - Start recording saves the original segmented 4K MJPEG video, event and
   frame indexes, complete CSV exports and optional separately consented face
   crops. Stop no longer renders or calls a video encoder. CSV and photo
-  export still scan recorded metadata and selected source frames; their
-  duration depends on session length, face count and disk speed.
+  export run on the laptop in background as each archive segment closes
+  (default 1 minute); only committed segments are read, with cross-segment
+  exact timestamp matching. Finalization waits for the remaining work.
+  Throughput depends on face count, disk speed and laptop CPU.
 - **Analysis & Render** is available even when disconnected. Open the
   completed folder containing session.json, choose report-only or report
   plus annotated MP4, and start. An independent worker uses local files;
@@ -147,16 +149,15 @@ The existing authorization and safe poweroff behavior are unchanged. Native vect
   With the old engine, the rate is unavailable until it is updated. No new
   thread, network request or dependency is introduced. Rates also appear
   in the session telemetry CSV (blank if unavailable).
-- Stop immediately disables Start/Stop and opens a compact non-modal
-  finalization banner. It shows buffered events remaining, source file
-  finalization, CSV export, optional face crop export and annotated MP4
-  rendering/encoding as each actually runs. An indeterminate activity bar
+- Stop immediately disables Start/Stop and opens a non-blocking, window-modal
+  saving dialog and finalization banner. They show buffered events remaining,
+  source file finalization, CSV export and optional face crop export. An indeterminate activity bar
   and elapsed time avoid guessing an ETA or completion percentage. Segment
   and frame/event counts are reported where available. A persistent,
   dismissible success/warning/error banner and Open session folder action
   are shown when finished; saved source archives are distinguished from
   optional export failures. Start becomes available only when the recorder
-  worker has exited. Long optional MP4 exports can be disabled at Start.
+  worker and all export workers have exited. MP4 rendering is a separate offline task.
 - No camera/Hailo inference changes. The new recording profile drops all
   720p video archives and removes the native display JPEG writer.
 
@@ -344,15 +345,14 @@ Default save path: ~/JRMicroVision_Records. New native-desktop sessions save:
   frames.csv (source IDs/timestamps/offsets) and events.jsonl.
 - data/ time-series CSVs, including poses, face boxes, compressed facial
   landmarks, visual expression/motion, telemetry and sampled camera controls.
-- part_NNNN/rendered_1080p.mp4, if enabled (default checked if FFmpeg and
-  Pillow are available; after Stop, derived from the source and exact AI
-  metadata, not a recording of the live window).
+- analysis_results/part_NNNN/rendered_1080p.mp4, if requested via Analysis & Render
+  (derived from the source and exact AI metadata, not a recording of the live window).
 - face_samples/part_NNNN/*.jpg, index.csv and summary.json if separately
   consented. Enable "Save face crop dataset" in the Start dialog; default
   interval when enabled is 5 seconds. Crops are from exact matched source
   frames, minimum short side 64 source pixels, maximum saved edge 512 pixels
   without upscaling. Track IDs in the index are temporary session IDs,
-  not identities. Exports run after Stop before optional MP4 rendering.
+  not identities. Exports run during recording on closed segments; Stop waits for the remaining work.
   The footer reports count and reason for zero crops; an empty summary
   does not imply there were no people in the scene.
 
