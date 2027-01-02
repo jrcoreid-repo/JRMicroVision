@@ -78,7 +78,7 @@ def tag(d,x,y,label,color=TEAL):
     d.rounded_rectangle((x,y,x+w,y+15),4,fill="#eaf1eb" if color!=AMBER else "#fff0da")
     text(d,(x+6,y+2),label,9,color,True)
 
-def boot(progress,logo):
+def boot(progress,logo,demo=True):
     im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
     p=min(1,max(0,progress))
     size=round(76+20*p)
@@ -86,42 +86,71 @@ def boot(progress,logo):
     text(d,(160,138),"jrcore-edgeAI",21,FG,True,anchor="mm")
     text(d,(160,160),"MicroVision",13,TEAL,anchor="mm")
     bar(d,47,190,226,p,GREEN)
-    text(d,(160,207),"STARTING  /  DEMO",10,MUTED,True,anchor="mm")
+    text(d,(160,207),"STARTING  /  DEMO" if demo else "STARTING",10,MUTED,True,anchor="mm")
     return im
 
-def shutdown_screen(progress,logo):
+def shutdown_screen(progress,logo,demo=True,detail=None):
     """Visual-only demo; never requests system poweroff."""
     im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
     p=min(1,max(0,progress))
     paste_logo(im,logo,118,21,84,max(.35,1-.55*p))
     text(d,(160,124),"jrcore-edgeAI",19,FG,True,anchor="mm")
     icon(d,154,142,"power",TEAL)
-    text(d,(160,166),"Preview stopped" if p>=1 else "Shutting down",16,FG,True,anchor="mm")
+    text(d,(160,166),("Preview stopped" if p>=1 else "Shutting down") if demo else "Shutting down" if detail=="Poweroff requested" else "Stopping display",16,FG,True,anchor="mm")
     bar(d,47,190,226,p,GREEN)
-    text(d,(160,211),"DEMO  /  DEVICE STAYS ON",9,MUTED,True,anchor="mm")
+    text(d,(160,211),"DEMO  /  DEVICE STAYS ON" if demo else (detail or "Stopping service"),9,MUTED,True,anchor="mm")
     return im
 
-def dashboard(elapsed=0,logo=None):
-    # The preview never reads engine state: every displayed value is simulated.
+def number(v):
+    return type(v) in (int,float) and math.isfinite(v)
+
+def fmt(v):
+    return f"{v:.1f}" if number(v) else "--"
+
+def rate(v):
+    if not number(v):return "--"
+    if v>=1e6:return f"{v/1e6:.1f} Mb/s"
+    return f"{v/1e3:.0f} kb/s"
+
+def dashboard(elapsed=0,logo=None,data=None):
+    demo=data is None
+    if demo:
+        data=dict(pin="482619",host="10.77.0.2",capture=15.,ai=14.9 if int(elapsed)%9 else 14.,
+            cpu=24+round(3*math.sin(elapsed*.7)),temp=42.5+round(.4*math.sin(elapsed*.2),1),
+            ram=1126,ram_total=16384,link=True,link_speed=1000,
+            ethernet=dict(available=True,tx_bps=(24+math.sin(elapsed)*2)*1e6,rx_bps=80000),
+            recording=True,record_elapsed=int(elapsed)+1480,resolution=[3840,2160],fps=15,
+            audio=dict(level_db=-18,gain_db=6),phase="live")
+    state="DEMO" if demo or data.get("mock") else "LIVE" if data.get("phase")=="live" and number(data.get("capture")) and data["capture"]>0 and (data.get("ai_mode")=="off" or number(data.get("ai")) and data["ai"]>0) else "WAIT"
+    pin=data.get("pin")
+    pin=pin[:3]+" "+pin[3:] if isinstance(pin,str) and len(pin)==6 and pin.isascii() and pin.isdigit() else "--- ---"
+    host=data.get("host") or "10.77.0.2"
+    cpu=data.get("cpu");ram=data.get("ram");ram_total=data.get("ram_total")
+    eth=data.get("ethernet") or {};audio=data.get("audio") or {}
+    recording=data.get("recording") is True
+    seconds=int(max(0,data.get("record_elapsed",0))) if recording and number(data.get("record_elapsed")) else None
+    db=audio.get("level_db");gain=audio.get("gain_db")
+    link=data.get("link") is True;speed=data.get("link_speed")
+    res=data.get("resolution");fps=data.get("fps")
+    footer=("4K" if res==[3840,2160] else f"{res[1]}p" if isinstance(res,list) and len(res)==2 else "--")
+    if number(fps):footer+=f" {fps:g}FPS"
     im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
     paste_logo(im,logo,8,5,26)
     text(d,(41,6),"jrcore-edgeAI",15,FG,True)
     text(d,(41,23),"MicroVision",9,MUTED)
-    tag(d,268,10,"DEMO",AMBER)
+    tag(d,268,10,state,TEAL if state=="LIVE" else AMBER)
     d.line((8,36,312,36),fill=LINE)
 
     panel(d,(8,41,207,91));panel(d,(213,41,312,91))
     icon(d,16,48,"lock",TEAL)
     text(d,(34,47),"PAIRING PIN",9,MUTED,True)
-    text(d,(16,58),"482 619",27,FG,True,True)
+    text(d,(16,58),pin,27,FG,True,True)
     icon(d,220,47,"lan",TEAL)
-    text(d,(238,47),"LAN LINK",9,TEAL,True)
-    text(d,(221,63),"10.77.0.2",11,FG,True,True)
-    text(d,(221,78),"1 Gbps",9,MUTED)
+    text(d,(238,47),"LAN LINK" if link else "NO LINK",9,TEAL if link else MUTED,True)
+    text(d,(221,63),host,11,FG,True,True)
+    text(d,(221,78),("1 Gbps" if speed==1000 else f"{speed} Mbps") if link and number(speed) and speed>0 else "--",9,MUTED)
 
-    ai=14.9 if int(elapsed)%9 else 14.0
-    cpu=24+round(3*math.sin(elapsed*.7));temp=42.5+round(.4*math.sin(elapsed*.2),1)
-    for x,ic,label,value,unit,c in [(8,"camera","CAPTURE","15.0","fps",TEAL),(111,"chip","AI ENGINE",f"{ai:.1f}","fps",TEAL),(214,"temp","TEMP",f"{temp:.1f}","°C",FG)]:
+    for x,ic,label,value,unit,c in [(8,"camera","CAPTURE",fmt(data.get("capture")),"fps",TEAL),(111,"chip","AI ENGINE",fmt(data.get("ai")),"fps",TEAL),(214,"temp","TEMP",fmt(data.get("temp")),"°C",FG)]:
         panel(d,(x,96,x+98,148))
         icon(d,x+7,103,ic,TEAL)
         text(d,(x+24,103),label,9,MUTED,True)
@@ -129,35 +158,35 @@ def dashboard(elapsed=0,logo=None):
         text(d,(x+90,135),unit,9,MUTED,anchor="ra")
 
     # Slim channel strips for CPU, memory and network.
-    icon(d,9,155,"chip",MUTED);text(d,(26,155),f"CPU {cpu:02d}%",10,FG,True)
-    bar(d,9,175,83,cpu/100,TEAL)
-    icon(d,107,155,"ram",MUTED);text(d,(123,155),"RAM 1.1GB",10,FG,True)
-    bar(d,107,175,90,1.1/16,GREEN)
-    for y,label,rate,c in [(152,"TX",f"{24+math.sin(elapsed)*2:.1f}M",TEAL),(166,"RX","0.08M",TEAL)]:
+    icon(d,9,155,"chip",MUTED);text(d,(26,155),f"CPU {cpu:.0f}%" if number(cpu) else "CPU --",10,FG,True)
+    bar(d,9,175,83,cpu/100 if number(cpu) else 0,TEAL)
+    icon(d,107,155,"ram",MUTED);text(d,(123,155),f"RAM {ram/1024:.1f}GB" if number(ram) else "RAM --",10,FG,True)
+    bar(d,107,175,90,ram/ram_total if number(ram) and number(ram_total) and ram_total>0 else 0,GREEN)
+    for y,label,value in [(152,"TX",eth.get("tx_bps")),(166,"RX",eth.get("rx_bps"))]:
+        c=TEAL if eth.get("available") and number(value) and value>0 else MUTED
         d.rounded_rectangle((214,y,235,y+12),2,fill="#dcefe9")
         text(d,(224,y+6),label,8,c,True,anchor="mm")
-        text(d,(311,y),rate+"b/s",10,FG,False,True,"ra")
+        text(d,(311,y),rate(value) if eth.get("available") else "--",10,FG,False,True,"ra")
 
     # Mixer-style meter bridge: dark inset, not a dark dashboard.
     d.rounded_rectangle((8,184,312,214),5,fill="#20312e")
     icon(d,14,190,"mic","#b5cfbf")
     text(d,(31,188),"IN",9,"#e2efea",True)
-    level=10+int(4*math.sin(elapsed*3))
+    level=round(19*max(0,min(1,(db+60)/60))) if number(db) else 0
     for i in range(19):
         x=55+i*9
         c=("#82cf51" if i<13 else "#e8b652" if i<17 else "#e96a65") if i<level else "#40534c"
         d.rounded_rectangle((x,190,x+7,199),1,fill=c)
     for x,s in [(55,"-60"),(112,"-30"),(170,"-12"),(224,"0")]:
         text(d,(x,202),s,8,"#b7cdc4")
-    text(d,(305,188),"-18 dB",10,"#eff7ef",True,anchor="ra")
-    text(d,(305,201),"+6 dB",9,"#b7cdc4",anchor="ra")
+    text(d,(305,188),f"{db:+.0f} dB" if number(db) else "NO AUDIO",10,"#eff7ef",True,anchor="ra")
+    text(d,(305,201),f"{gain:+.0f} dB" if number(gain) else "--",9,"#b7cdc4",anchor="ra")
 
-    d.rounded_rectangle((8,220,66,235),3,fill="#f6e2e1")
-    d.ellipse((14,225,19,230),fill=RED)
-    text(d,(25,222),"REC",9,RED,True)
-    seconds=int(elapsed)+1480
-    text(d,(75,221),f"{seconds//3600:02d}:{seconds//60%60:02d}:{seconds%60:02d}",12,FG,True,True)
-    text(d,(312,222),"4K 15FPS",10,TEAL,True,anchor="ra")
+    d.rounded_rectangle((8,220,66,235),3,fill="#f6e2e1" if recording else "#dcefe9")
+    d.ellipse((14,225,19,230),fill=RED if recording else TEAL)
+    text(d,(25,222),"REC" if recording else "IDLE",9,RED if recording else TEAL,True)
+    text(d,(75,221),f"{seconds//3600:02d}:{seconds//60%60:02d}:{seconds%60:02d}" if seconds is not None else "--:--:--",12,FG,True,True)
+    text(d,(312,222),footer,10,TEAL,True,anchor="ra")
     return im
 
 class TFT:
@@ -167,9 +196,12 @@ class TFT:
         from gpiod.line import Direction,Value
         self.Value=Value
         for path in glob.glob("/dev/gpiochip*"):
-            with gpiod.Chip(path) as chip:
-                if "rp1" in chip.get_info().label.lower():
-                    self.chip=path;break
+            try:
+                with gpiod.Chip(path) as chip:
+                    if "rp1" in chip.get_info().label.lower():
+                        self.chip=path;break
+            except OSError:
+                continue
         else:raise RuntimeError("RP1 GPIO controller not found")
         self.lines=gpiod.request_lines(self.chip,consumer="jrcore-tft-preview",config={
             24:gpiod.LineSettings(direction=Direction.OUTPUT,output_value=Value.ACTIVE),
